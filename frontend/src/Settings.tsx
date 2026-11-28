@@ -1,4 +1,4 @@
-import { useState, useId, useRef, useEffect } from "react";
+import { useState, useId, useRef, useEffect, useLayoutEffect } from "react";
 import {
   Download,
   Upload,
@@ -7,15 +7,23 @@ import {
   UserRound,
   LayoutGrid,
   Info,
+  LoaderCircle,
 } from "lucide-react";
 import {
   api,
+  multibyteHint,
   upload,
+  utf8Length,
   validateImageFile,
   type Application,
   type Settings,
 } from "./lib";
-import { ErrorMessage } from "./components";
+import {
+  ErrorMessage,
+  isChunkLoadError,
+  updatedMessage,
+  useCloseGuard,
+} from "./components";
 import { PasswordForm } from "./Account";
 import { AppearancePreview } from "./AppearancePreview";
 import { applyPreset } from "./themes";
@@ -29,11 +37,14 @@ export type SettingsTab =
   "Appearance" | "Layout" | "Backup" | "Account" | "About";
 const tabs: { name: SettingsTab; Icon: typeof Info; hint: string }[] = [
   { name: "Appearance", Icon: Paintbrush, hint: "Presets, colors, background" },
-  { name: "Layout", Icon: LayoutGrid, hint: "Columns, status, web search" },
+  { name: "Layout", Icon: LayoutGrid, hint: "Columns, style, search" },
   { name: "Backup", Icon: Archive, hint: "Export, import, cleanup" },
   { name: "Account", Icon: UserRound, hint: "Password and sessions" },
   { name: "About", Icon: Info, hint: "Version and project links" },
 ];
+// Mirrors the server's request limit, less room for the import envelope.
+const importBytes = 5 * 1024 * 1024 - 1024;
+
 /** Whether an import carries settings, which only full backups do. */
 function hasSettings(data: unknown) {
   return (
@@ -51,8 +62,19 @@ export function SettingsPanel({
   previewApp,
   onBusyChange,
   initialTab = "Appearance",
+  settingsLoaded = true,
+  settingsError,
+  onRetrySettings,
 }: {
   settings: Settings;
+  /**
+   * False while the saved settings are still loading or failed to load. The
+   * appearance and layout forms then stay closed, so built-in defaults are
+   * never saved over the real settings.
+   */
+  settingsLoaded?: boolean;
+  settingsError?: unknown;
+  onRetrySettings?: () => void;
   onSave: (settings: Settings) => Promise<void>;
   onClose: () => void;
   onImported?: () => Promise<void>;
@@ -104,6 +126,18 @@ export function SettingsPanel({
   useEffect(() => {
     if (dirty) setNotice("");
   }, [draft, dirty]);
+  useCloseGuard(dirty && !busy);
+  // Pick up settings that arrive or change while nothing is being edited,
+  // for example once a slow or failed first load succeeds.
+  const dirtyNow = useRef(dirty);
+  useLayoutEffect(() => {
+    dirtyNow.current = dirty;
+  });
+  useEffect(() => {
+    if (dirtyNow.current) return;
+    setDraft(settings);
+    setPersisted(settings);
+  }, [settings]);
   useEffect(() => {
     // Keep the active section visible in the scrolling strip on phones.
     document
@@ -166,10 +200,11 @@ export function SettingsPanel({
       setError(new Error("Enter a dashboard title."));
       return;
     }
-    if (new TextEncoder().encode(draft.title).length > 100) {
+    if (utf8Length(draft.title) > 100) {
       setError(
         new Error(
-          "This dashboard title is too long. Shorten it and try again.",
+          "This dashboard title is too long. Use at most 100 bytes; " +
+            multibyteHint,
         ),
       );
       return;
@@ -192,6 +227,26 @@ export function SettingsPanel({
     setError(undefined);
     setNotice("Unsaved changes discarded.");
   }
+  const unavailable = settingsError ? (
+    <div className="settings-unavailable">
+      <p className="error" role="alert">
+        Your saved settings could not be loaded, so appearance and layout cannot
+        be changed right now.
+      </p>
+      <button
+        type="button"
+        className="button secondary"
+        onClick={onRetrySettings}
+      >
+        Try again
+      </button>
+    </div>
+  ) : (
+    <p className="dialog-loading" role="status">
+      <LoaderCircle className="spin" size={18} />
+      Loading your settings…
+    </p>
+  );
   return (
     <div className="settings-panel" data-tab={tab}>
       <div
@@ -243,42 +298,46 @@ export function SettingsPanel({
           hidden={tab !== "Appearance"}
           tabIndex={0}
         >
-          <div className="appearance-layout">
-            <form
-              id={appearanceFormId}
-              className="form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void saveDraft();
-              }}
-            >
-              <fieldset className="settings-form-fields" disabled={busy}>
-                <AppearanceEditor
-                  draft={draft}
-                  update={setDraft}
-                  onPreset={selectDesign}
-                  onWallpaper={(wallpaper) => {
-                    cancelBackgroundRead();
-                    setBackgroundFile(undefined);
-                    setDraft((current) => ({
-                      ...current,
-                      wallpaper,
-                      background: "",
-                    }));
-                  }}
-                  onChooseImage={(file) => void chooseBackground(file)}
-                  onRemoveImage={() => {
-                    cancelBackgroundRead();
-                    update("background", "");
-                    setBackgroundFile(undefined);
-                  }}
-                  readingImage={readingBackground}
-                  busy={busy}
-                />
-              </fieldset>
-            </form>
-            <AppearancePreview settings={draft} app={previewApp} />
-          </div>
+          {!settingsLoaded ? (
+            unavailable
+          ) : (
+            <div className="appearance-layout">
+              <form
+                id={appearanceFormId}
+                className="form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void saveDraft();
+                }}
+              >
+                <fieldset className="settings-form-fields" disabled={busy}>
+                  <AppearanceEditor
+                    draft={draft}
+                    update={setDraft}
+                    onPreset={selectDesign}
+                    onWallpaper={(wallpaper) => {
+                      cancelBackgroundRead();
+                      setBackgroundFile(undefined);
+                      setDraft((current) => ({
+                        ...current,
+                        wallpaper,
+                        background: "",
+                      }));
+                    }}
+                    onChooseImage={(file) => void chooseBackground(file)}
+                    onRemoveImage={() => {
+                      cancelBackgroundRead();
+                      update("background", "");
+                      setBackgroundFile(undefined);
+                    }}
+                    readingImage={readingBackground}
+                    busy={busy}
+                  />
+                </fieldset>
+              </form>
+              <AppearancePreview settings={draft} app={previewApp} />
+            </div>
+          )}
         </div>
         <div
           role="tabpanel"
@@ -287,28 +346,32 @@ export function SettingsPanel({
           hidden={tab !== "Layout"}
           tabIndex={0}
         >
-          <div className="appearance-layout">
-            <form
-              id={layoutFormId}
-              className="form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void saveDraft();
-              }}
-            >
-              <fieldset className="settings-form-fields" disabled={busy}>
-                <LayoutControls
-                  settings={draft}
-                  onChange={(next) => setDraft(next)}
-                />
-                <p className="field-hint">
-                  Save keeps all your appearance and layout changes together.
-                  Columns adapt to the available space on smaller screens.
-                </p>
-              </fieldset>
-            </form>
-            <AppearancePreview settings={draft} app={previewApp} layout />
-          </div>
+          {!settingsLoaded ? (
+            unavailable
+          ) : (
+            <div className="appearance-layout">
+              <form
+                id={layoutFormId}
+                className="form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void saveDraft();
+                }}
+              >
+                <fieldset className="settings-form-fields" disabled={busy}>
+                  <LayoutControls
+                    settings={draft}
+                    onChange={(next) => setDraft(next)}
+                  />
+                  <p className="field-hint">
+                    Save keeps all your appearance and layout changes together.
+                    Columns adapt to the available space on smaller screens.
+                  </p>
+                </fieldset>
+              </form>
+              <AppearancePreview settings={draft} app={previewApp} layout />
+            </div>
+          )}
         </div>
         <section
           className="backup-section"
@@ -375,13 +438,21 @@ export function SettingsPanel({
                         import("./serviceDetection"),
                         import("./importLogos"),
                         import("./foreignImport"),
-                      ]);
+                      ]).catch((e: unknown) => {
+                        throw isChunkLoadError(e)
+                          ? new Error(updatedMessage)
+                          : e;
+                      });
                       const source = await parseConfiguration(
                         await file.text(),
                         file.name,
                       );
                       const { data: parsed, recognized } =
                         recognizeImportedLogos(source.data, detectService);
+                      if (utf8Length(JSON.stringify(parsed)) > importBytes)
+                        throw new Error(
+                          "This configuration is larger than 5 MB after conversion. Split it into smaller files and import them one at a time.",
+                        );
                       const result = await api<{
                         apps: number;
                         categories: number;
@@ -497,11 +568,14 @@ export function SettingsPanel({
           {tab === "About" && <About />}
         </div>
         <ErrorMessage error={error} />
-        {notice && (
-          <p className="notice" role="status">
-            {notice}
-          </p>
-        )}
+        {/* A live region that exists before its first message is announced. */}
+        <div className="settings-status" aria-live="polite">
+          {notice && (
+            <p className="notice" role="status">
+              {notice}
+            </p>
+          )}
+        </div>
         <div className="settings-footer">
           {dirty && (
             <p className="settings-draft-note" aria-live="polite">
@@ -513,7 +587,7 @@ export function SettingsPanel({
             role="group"
             aria-label="Settings actions"
           >
-            {(tab === "Appearance" || tab === "Layout") && (
+            {(tab === "Appearance" || tab === "Layout") && settingsLoaded && (
               <>
                 <button
                   type="submit"

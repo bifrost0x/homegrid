@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { useDroppable } from "@dnd-kit/core";
 import {
   SortableContext,
@@ -24,6 +25,7 @@ export function CategorySection({
   first,
   last,
   showEmptyAction,
+  span,
 }: {
   category: Category;
   apps: Application[];
@@ -31,6 +33,8 @@ export function CategorySection({
   last: boolean;
   /** Offer an add button when the category is empty but others are not. */
   showEmptyAction: boolean;
+  /** Columns taken in the automatic group layout. */
+  span?: number;
 }) {
   const { busy, organizing, categoryActions } = useDashboard();
   const sortable = useSortable({
@@ -50,6 +54,9 @@ export function CategorySection({
       style={{
         transform: CSS.Transform.toString(sortable.transform),
         transition: sortable.transition,
+        ...(span
+          ? ({ gridColumn: "span " + span, "--span": span } as CSSProperties)
+          : {}),
       }}
       className={
         "category-section " +
@@ -88,16 +95,20 @@ export function CategorySection({
             <button
               className="icon-button"
               aria-label={"Move category " + category.name + " up"}
-              disabled={first || busy}
-              onClick={() => categoryActions.move(category, -1)}
+              aria-disabled={first || busy || undefined}
+              onClick={() => {
+                if (!first && !busy) categoryActions.move(category, -1);
+              }}
             >
               <ArrowUp size={15} />
             </button>
             <button
               className="icon-button"
               aria-label={"Move category " + category.name + " down"}
-              disabled={last || busy}
-              onClick={() => categoryActions.move(category, 1)}
+              aria-disabled={last || busy || undefined}
+              onClick={() => {
+                if (!last && !busy) categoryActions.move(category, 1);
+              }}
             >
               <ArrowDown size={15} />
             </button>

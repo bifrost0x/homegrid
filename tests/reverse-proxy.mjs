@@ -35,6 +35,7 @@ try {
   ).toBeVisible();
   await page.getByLabel("Username", { exact: true }).fill("proxy-owner");
   await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByLabel("Confirm password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Create your HomeGrid" }).click();
   await expect(
     page.getByRole("button", { name: "Open settings" }),

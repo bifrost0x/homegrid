@@ -74,7 +74,9 @@ export function LogoSuggestionDialog({
     for (const { app, service } of suggestions) {
       if (!selected.has(app.id)) continue;
       try {
-        await api("/apps/" + app.id, "PATCH", { ...app, icon: service.icon });
+        // Only the icon: anything else may have changed since the
+        // suggestions were computed.
+        await api("/apps/" + app.id, "PATCH", { icon: service.icon });
         applied++;
       } catch {
         failed.push(app.name);

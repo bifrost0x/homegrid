@@ -1,3 +1,4 @@
+import { useRef, useState } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
@@ -36,6 +37,8 @@ export function AppCard({
   });
   const example = isExampleApp(app);
   const LaunchElement = example ? "button" : "a";
+  const state: ServiceState | undefined =
+    statuses && !example ? (statuses[String(app.id)] ?? "unknown") : undefined;
   return (
     <article
       id={"app-" + app.id}
@@ -44,6 +47,7 @@ export function AppCard({
         "app-card" +
         (organizing ? " organizing" : "") +
         (app.favorite ? " is-favorite" : "") +
+        (state === "down" ? " is-down" : "") +
         (sortable.isDragging ? " dragging" : "")
       }
       ref={sortable.setNodeRef}
@@ -74,14 +78,17 @@ export function AppCard({
       >
         <Icon app={app} />
         <span className="app-copy">
-          <strong>
-            {app.name}
-            {statuses && !example && (
-              <StatusDot state={statuses[String(app.id)] ?? "unknown"} />
-            )}
-          </strong>
+          {/* The dot sits outside the name, so a long name cannot clip it. */}
+          <span className="app-title">
+            <strong>{app.name}</strong>
+            {state && <StatusDot state={state} />}
+          </span>
           {example ? (
             <small className="example-label">Example · Add your URL</small>
+          ) : state === "down" ? (
+            <small className="offline-label" aria-hidden="true">
+              Offline
+            </small>
           ) : (
             descriptions && (
               <small>{app.description || appHostname(app.url)}</small>
@@ -100,19 +107,24 @@ export function AppCard({
             >
               <GripVertical size={14} />
             </button>
+            {/* aria-disabled keeps focus on the button while a move is saved. */}
             <button
               className="icon-button"
               aria-label={"Move " + app.name + " up"}
-              disabled={first || busy}
-              onClick={() => applications.move(app, -1)}
+              aria-disabled={first || busy || undefined}
+              onClick={() => {
+                if (!first && !busy) applications.move(app, -1);
+              }}
             >
               <ArrowUp size={14} />
             </button>
             <button
               className="icon-button"
               aria-label={"Move " + app.name + " down"}
-              disabled={last || busy}
-              onClick={() => applications.move(app, 1)}
+              aria-disabled={last || busy || undefined}
+              onClick={() => {
+                if (!last && !busy) applications.move(app, 1);
+              }}
             >
               <ArrowDown size={14} />
             </button>
@@ -126,8 +138,10 @@ export function AppCard({
             (app.favorite ? " from favorites" : " to favorites")
           }
           aria-pressed={app.favorite}
-          disabled={busy}
-          onClick={() => applications.toggleFavorite(app)}
+          aria-disabled={busy || undefined}
+          onClick={() => {
+            if (!busy) applications.toggleFavorite(app);
+          }}
           title={app.favorite ? "Remove from favorites" : "Add to favorites"}
         >
           <Star size={15} fill={app.favorite ? "currentColor" : "none"} />
@@ -147,6 +161,22 @@ export function AppCard({
               icon: <Copy size={15} />,
               onSelect: () => applications.duplicate(app),
             },
+            // Phone tiles have no room for a star, so it is also here.
+            {
+              label: app.favorite
+                ? "Remove from favorites"
+                : "Add to favorites",
+              name:
+                (app.favorite ? "Remove " : "Add ") +
+                app.name +
+                (app.favorite ? " from favorites" : " to favorites"),
+              icon: (
+                <Star size={15} fill={app.favorite ? "currentColor" : "none"} />
+              ),
+              onSelect: () => {
+                if (!busy) applications.toggleFavorite(app);
+              },
+            },
             {
               label: "Delete",
               name: "Delete " + app.name,
@@ -156,26 +186,76 @@ export function AppCard({
             },
           ]}
         />
+        {organizing && <CategorySelect app={app} />}
       </div>
-      {organizing && (
-        <select
-          id={"move-category-" + app.id}
-          className="move-category-select"
-          aria-label={"Move " + app.name + " to category"}
-          value={app.category_id}
-          disabled={busy}
-          onChange={(event) =>
-            applications.moveToCategory(app, Number(event.target.value))
-          }
-        >
-          {categories.map((category) => (
-            <option key={category.id} value={category.id}>
-              {category.name}
-            </option>
-          ))}
-        </select>
-      )}
     </article>
+  );
+}
+
+/** Id of the organize guidance that explains the keyboard behavior. */
+export const moveCategoryHintId = "move-category-hint";
+
+/**
+ * Moves an application to another category. A pointer or touch choice moves
+ * it at once. Arrow keys and type-ahead change a closed select's value on
+ * every key press, so those choices wait for Enter (or leaving the field)
+ * instead of moving the application through every category on the way.
+ */
+function CategorySelect({ app }: { app: Application }) {
+  const { busy, categories, applications } = useDashboard();
+  const [pending, setPending] = useState<number>();
+  const keyboard = useRef(false);
+  function commit(categoryId: number) {
+    setPending(undefined);
+    if (categoryId !== app.category_id && !busy)
+      applications.moveToCategory(app, categoryId);
+  }
+  return (
+    <select
+      id={"move-category-" + app.id}
+      className="move-category-select"
+      aria-label={"Move " + app.name + " to category"}
+      aria-describedby={moveCategoryHintId}
+      value={pending ?? app.category_id}
+      disabled={busy}
+      onPointerDown={() => {
+        keyboard.current = false;
+      }}
+      onKeyDown={(event) => {
+        if (pending !== undefined && event.key === "Enter") {
+          event.preventDefault();
+          commit(pending);
+          return;
+        }
+        if (pending !== undefined && event.key === "Escape") {
+          event.preventDefault();
+          setPending(undefined);
+          return;
+        }
+        // Keys that open the option list leave the choice to that list.
+        keyboard.current = !(
+          event.altKey ||
+          event.key === " " ||
+          event.key === "F4" ||
+          event.key === "Enter"
+        );
+      }}
+      onChange={(event) => {
+        const next = Number(event.target.value);
+        if (keyboard.current) setPending(next);
+        else commit(next);
+      }}
+      onBlur={() => {
+        keyboard.current = false;
+        if (pending !== undefined) commit(pending);
+      }}
+    >
+      {categories.map((category) => (
+        <option key={category.id} value={category.id}>
+          {category.name}
+        </option>
+      ))}
+    </select>
   );
 }
 

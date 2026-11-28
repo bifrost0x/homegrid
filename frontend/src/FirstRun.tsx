@@ -1,11 +1,14 @@
-import { LayoutGrid, Plus, Sparkles } from "lucide-react";
+import { LayoutGrid, Plus, Sparkles, Upload } from "lucide-react";
 import { serviceIconUrl } from "./serviceIcons";
 export function FirstRun({
   onAdd,
+  onImport,
   onExamples,
   busy,
 }: {
   onAdd: () => void;
+  /** Opens the importer for a HomeGrid backup or another dashboard's file. */
+  onImport: () => void;
   onExamples: () => void;
   busy: boolean;
 }) {
@@ -36,12 +39,17 @@ export function FirstRun({
       <p>
         Bring your favorite self-hosted applications together.
         <br />
-        Start with one link, or explore an example layout.
+        Start with one link, bring your Homepage, Homer or Dashy configuration,
+        or explore an example layout.
       </p>
       <div className="welcome-actions">
         <button className="button primary" onClick={onAdd} disabled={busy}>
           <Plus size={18} />
           Add your first application
+        </button>
+        <button className="button secondary" onClick={onImport} disabled={busy}>
+          <Upload size={17} />
+          Import a configuration
         </button>
         <button
           className="button secondary"

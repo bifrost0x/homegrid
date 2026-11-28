@@ -12,6 +12,7 @@ import {
   api,
   upload,
   duplicateName,
+  normalizeUrl,
   suggestAppName,
   faviconPreviewUrl,
   isExampleApp,
@@ -31,7 +32,9 @@ import { findServiceIcon } from "./serviceIndex";
 import { detectService, type DetectedService } from "./serviceDetection";
 import { IconPicker } from "./IconPicker";
 import { appSchema } from "./appSchema";
-import { ErrorMessage, Icon } from "./components";
+import { ErrorMessage, Icon, useCloseGuard } from "./components";
+
+type Field = "name" | "url" | "description";
 export function ApplicationForm({
   app,
   categories,
@@ -76,12 +79,30 @@ export function ApplicationForm({
     [newTab, setNewTab] = useState(source?.open_in_new_tab ?? true),
     [search, setSearch] = useState(""),
     [busy, setBusy] = useState(false),
-    [error, setError] = useState<unknown>();
+    [error, setError] = useState<unknown>(),
+    [invalidField, setInvalidField] = useState<Field>();
   const [templatesOpen, setTemplatesOpen] = useState(false),
     [templateSearch, setTemplateSearch] = useState("");
   const [templateCategory, setTemplateCategory] = useState("");
   const templatesId = useId();
-  const urlInput = useRef<HTMLInputElement>(null);
+  const errorId = templatesId + "-error";
+  const urlInput = useRef<HTMLInputElement>(null),
+    nameInput = useRef<HTMLInputElement>(null),
+    descriptionInput = useRef<HTMLInputElement>(null),
+    templateToggle = useRef<HTMLButtonElement>(null);
+  const fieldInputs = {
+    name: nameInput,
+    url: urlInput,
+    description: descriptionInput,
+  };
+  const fieldError = (field: Field) =>
+    invalidField === field
+      ? { "aria-invalid": true, "aria-describedby": errorId }
+      : {};
+  // Escape, the close button or an outside click ask before discarding input.
+  const values = [name, url, description, category, icon, iconColor, newTab];
+  const [initialValues] = useState(values);
+  useCloseGuard(!busy && values.some((value, i) => value !== initialValues[i]));
   const [suggestedCategory, setSuggestedCategory] = useState("");
   // Automatic recognition only runs for new applications and stops for good
   // once the user picks an icon or a template themselves.
@@ -194,21 +215,41 @@ export function ApplicationForm({
     setCategory(matchingCategory?.id ?? 0);
     setTemplatesOpen(false);
     setError(undefined);
+    setInvalidField(undefined);
     urlInput.current?.focus();
   }
   async function submit(e: FormEvent) {
     e.preventDefault();
-    const result = appSchema.safeParse({ name, url });
+    const address = normalizeUrl(url);
+    if (address !== url) setUrl(address);
+    // Enter in the URL field submits before its blur handler could fill in
+    // the name, so resolve the same suggestion here.
+    let effectiveName = name;
+    if (!app && !name.trim()) {
+      effectiveName =
+        (recognizes && detectService("", address)?.name) ||
+        suggestAppName(address);
+      if (effectiveName) setName(effectiveName);
+    }
+    const result = appSchema.safeParse({
+      name: effectiveName,
+      url: address,
+      description,
+    });
     if (!result.success) {
-      setError(result.error.issues[0].message);
+      const issue = result.error.issues[0];
+      const field = issue.path[0] as Field;
+      setError(issue.message);
+      setInvalidField(field);
+      fieldInputs[field]?.current?.focus();
       return;
     }
     setBusy(true);
     setError(undefined);
+    setInvalidField(undefined);
     try {
       const data = {
         ...result.data,
-        description,
         category_id: category || 1,
         icon,
         open_in_new_tab: newTab,
@@ -237,6 +278,7 @@ export function ApplicationForm({
             <div className="service-chooser-summary">
               <button
                 type="button"
+                ref={templateToggle}
                 className="service-chooser-toggle"
                 aria-label="Choose a service"
                 aria-describedby={templatesId + "-hint"}
@@ -268,7 +310,24 @@ export function ApplicationForm({
                   aria-label="Search service templates"
                   placeholder="Search services, media, storage…"
                   value={templateSearch}
+                  enterKeyHint="search"
+                  data-local-escape
                   onChange={(event) => setTemplateSearch(event.target.value)}
+                  onKeyDown={(event) => {
+                    // Enter picks the first match instead of submitting the
+                    // form; Escape backs out of the search, not the dialog.
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      if (matches[0]) selectTemplate(matches[0]);
+                    } else if (event.key === "Escape") {
+                      event.preventDefault();
+                      if (templateSearch) setTemplateSearch("");
+                      else {
+                        setTemplatesOpen(false);
+                        templateToggle.current?.focus();
+                      }
+                    }
+                  }}
                 />
                 <label className="catalog-category">
                   Catalog category
@@ -324,6 +383,7 @@ export function ApplicationForm({
             Application name
             <input
               autoFocus
+              ref={nameInput}
               value={name}
               onChange={(e) => {
                 setName(e.target.value);
@@ -331,6 +391,7 @@ export function ApplicationForm({
               }}
               placeholder="e.g. Jellyfin"
               maxLength={100}
+              {...fieldError("name")}
             />
           </label>
           <label>
@@ -345,25 +406,30 @@ export function ApplicationForm({
               }}
               placeholder="https://media.home"
               inputMode="url"
+              {...fieldError("url")}
               onBlur={() => {
-                setPreviewUrl(faviconPreviewUrl(url));
+                // "nas.home.arpa:5000" is recognized as typed; show and save
+                // it as the address it stands for.
+                const address = normalizeUrl(url);
+                if (address !== url) setUrl(address);
+                setPreviewUrl(faviconPreviewUrl(address));
                 let currentName = name;
                 if (!app && !name.trim()) {
                   currentName =
-                    (recognizes && detectService("", url)?.name) ||
-                    suggestAppName(url);
+                    (recognizes && detectService("", address)?.name) ||
+                    suggestAppName(address);
                   setName(currentName);
-                  recognize(currentName, url);
+                  recognize(currentName, address);
                 }
                 if (
                   recognizes &&
                   !iconChosen &&
                   (icon === "favicon" || icon === "") &&
                   fetched.status === "idle" &&
-                  !detectService(currentName, url)
+                  !detectService(currentName, address)
                 )
                   void fetchServiceLogo(
-                    url,
+                    address,
                     true,
                     !app && !name.trim() ? currentName : undefined,
                   );
@@ -412,10 +478,12 @@ export function ApplicationForm({
         <label>
           Description <span className="optional">optional</span>
           <input
+            ref={descriptionInput}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="A few words to make it yours"
-            maxLength={300}
+            maxLength={500}
+            {...fieldError("description")}
           />
         </label>
         <label>
@@ -532,7 +600,19 @@ export function ApplicationForm({
             aria-label="Search icons"
             placeholder="Search bundled icons…"
             value={search}
+            enterKeyHint="search"
             onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => {
+              // Enter continues into the results instead of saving the form.
+              if (e.key !== "Enter") return;
+              e.preventDefault();
+              e.currentTarget
+                .closest("fieldset")
+                ?.querySelector<HTMLButtonElement>(
+                  '.icon-picker [tabindex="0"]',
+                )
+                ?.focus();
+            }}
           />
           <IconPicker value={icon} query={search} onChange={chooseIcon} />
           <p className="field-hint icon-navigation-hint">
@@ -584,8 +664,9 @@ export function ApplicationForm({
           />
           Open in a new tab
         </label>
-        <ErrorMessage error={error} />
       </div>
+      {/* Outside the scrolling fields, so it is visible next to the button. */}
+      <ErrorMessage error={error} id={errorId} />
       <div className="dialog-footer">
         <button className="button secondary" type="button" onClick={onClose}>
           Cancel

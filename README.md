@@ -57,8 +57,10 @@ appearance presets](docs/assets/product-tour.webp)
 Start from one of twenty presets, then make it yours: light, dark or system
 mode, eighteen surface palettes, named or custom accent colors, twelve bundled
 photographs, twelve generated gradients or your own image. Show cards, tiles or
-a list, one to three groups per row, compact or comfortable spacing, rounded or
-square corners. Everything previews live and only applies when you save.
+a list, let small groups sit side by side automatically or choose one to three
+groups per row, compact or comfortable spacing, rounded or square corners. On a
+phone, tiles become a home-screen icon grid. Everything previews live and only
+applies when you save.
 
 <table>
   <tr>
@@ -96,7 +98,9 @@ its own icon once.
 
 ### Find anything in a keystroke
 
-Press **Ctrl+K** or **Cmd+K** to search names, descriptions and categories.
+Press **Ctrl+K** or **Cmd+K**, press **/**, or just start typing on the
+dashboard to search names, addresses, descriptions and categories. **Enter**
+opens the application; **Ctrl+Enter** or **Cmd+Enter** opens it in a new tab.
 If you like, the same search continues on the web with DuckDuckGo, Startpage,
 Brave Search, Google, Bing or your own SearXNG. Favorites sit at the top.
 

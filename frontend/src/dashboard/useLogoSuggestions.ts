@@ -55,9 +55,14 @@ export function useLogoSuggestions(apps: Application[]) {
       return;
     }
     let current = true;
-    void import("../serviceDetection").then(({ detectService }) => {
-      if (current) setSuggestions(findLogoSuggestions(apps, detectService));
-    });
+    import("../serviceDetection")
+      .then(({ detectService }) => {
+        if (current) setSuggestions(findLogoSuggestions(apps, detectService));
+      })
+      .catch(() => {
+        // Suggestions are optional; a chunk missing after an upgrade or a
+        // network error only means no banner until the next reload.
+      });
     return () => {
       current = false;
     };

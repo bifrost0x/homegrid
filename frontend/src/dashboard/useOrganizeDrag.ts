@@ -4,6 +4,7 @@ import {
   PointerSensor,
   useSensor,
   useSensors,
+  type Announcements,
   type CollisionDetection,
   type DragEndEvent,
   type DragStartEvent,
@@ -47,6 +48,44 @@ export function useOrganizeDrag({
     // including while auto-scrolling. The source grab offset is irrelevant.
     pointer.current = args.pointerCoordinates;
     return launcherCollisionDetection(args);
+  };
+  // Screen readers hear names and positions instead of internal ids.
+  function describe(id: string | number) {
+    const [kind, ...rest] = String(id).split("-");
+    if (kind === "app" && rest[0] === "category") {
+      const category = categories.find((c) => c.id === Number(rest[1]));
+      return category ? "category " + category.name : "a category";
+    }
+    if (kind === "category") {
+      const category = categories.find((c) => c.id === Number(rest[0]));
+      if (!category) return "a category";
+      const position = categories.indexOf(category) + 1;
+      return `category ${category.name}, position ${position} of ${categories.length}`;
+    }
+    const app = apps.find((a) => a.id === Number(rest[0]));
+    if (!app) return "an application";
+    const siblings = apps.filter((a) => a.category_id === app.category_id);
+    const category = categories.find((c) => c.id === app.category_id);
+    return `${app.name}, position ${siblings.indexOf(app) + 1} of ${siblings.length}${category ? " in " + category.name : ""}`;
+  }
+  const name = (id: string | number) => describe(id).split(", position")[0];
+  const sentence = (text: string) => text[0].toUpperCase() + text.slice(1);
+  const announcements: Announcements = {
+    onDragStart: ({ active }) => `Picked up ${describe(active.id)}.`,
+    onDragOver: ({ active, over }) =>
+      sentence(
+        over && over.id !== active.id
+          ? `${name(active.id)} is over ${describe(over.id)}.`
+          : `${name(active.id)} is not over another position.`,
+      ),
+    onDragEnd: ({ active, over }) =>
+      sentence(
+        over && over.id !== active.id
+          ? `${name(active.id)} was dropped on ${name(over.id)}.`
+          : `${name(active.id)} was dropped in its original position.`,
+      ),
+    onDragCancel: ({ active }) =>
+      `Moving ${name(active.id)} was cancelled. It is back in its original position.`,
   };
   function reset() {
     pointer.current = null;
@@ -97,6 +136,13 @@ export function useOrganizeDrag({
   return {
     draggedApp,
     context: {
+      accessibility: {
+        announcements,
+        screenReaderInstructions: {
+          draggable:
+            "To pick it up, press Space or Enter. Use the arrow keys to move it, Space or Enter to drop it, or Escape to cancel.",
+        },
+      },
       sensors,
       collisionDetection,
       onDragStart,

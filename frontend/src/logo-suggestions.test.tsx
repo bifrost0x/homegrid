@@ -95,7 +95,7 @@ describe("logo recognition during import", () => {
 });
 
 function mountDashboard(apps: Application[]) {
-  const patches: { path: string; body: Application }[] = [];
+  const patches: { path: string; body: Partial<Application> }[] = [];
   let current = apps.map((a) => ({ ...a }));
   vi.stubGlobal("matchMedia", () => ({
     matches: false,
@@ -105,10 +105,12 @@ function mountDashboard(apps: Application[]) {
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const path = String(url).replace("/api", "");
     if (init?.method === "PATCH" && path.startsWith("/apps/")) {
-      const body = JSON.parse(String(init.body)) as Application;
+      // PATCH merges the sent fields over the stored application.
+      const body = JSON.parse(String(init.body)) as Partial<Application>;
+      const id = Number(path.split("/")[2]);
       patches.push({ path, body });
-      current = current.map((a) => (a.id === body.id ? body : a));
-      return Response.json(body);
+      current = current.map((a) => (a.id === id ? { ...a, ...body } : a));
+      return Response.json(current.find((a) => a.id === id));
     }
     const data =
       path === "/auth/session"
@@ -155,9 +157,11 @@ it("suggests recognized logos and applies only the selected ones", async () => {
     within(dialog).getByRole("button", { name: "Use 1 logo" }),
   );
   await waitFor(() => expect(patches).toHaveLength(1));
-  expect(patches[0]).toMatchObject({
+  // Only the icon is sent, so changes made since the suggestions were
+  // computed (a favorite, a move) are not overwritten.
+  expect(patches[0]).toEqual({
     path: "/apps/1",
-    body: { id: 1, name: "Jellyfin", icon: "service:jellyfin" },
+    body: { icon: "service:jellyfin" },
   });
   await screen.findByText("Logo updated for 1 application.");
   expect(

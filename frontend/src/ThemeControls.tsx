@@ -1,5 +1,23 @@
 import { useId } from "react";
-import { searchEngines, type Settings } from "./lib";
+import { defaults, searchEngines, type Settings } from "./lib";
+import { Segmented } from "./AppearanceEditor";
+
+const groupOptions = [
+  { value: "auto", label: "Automatic" },
+  { value: "1", label: "One" },
+  { value: "2", label: "Two" },
+  { value: "3", label: "Three" },
+] as const;
+const styleOptions = [
+  { value: "cards", label: "Cards" },
+  { value: "tiles", label: "Tiles" },
+  { value: "list", label: "List" },
+] as const;
+const styleHints: Record<string, string> = {
+  cards: "Icon, name and details side by side.",
+  tiles: "Centered icons. On a phone, a home-screen icon grid.",
+  list: "One application per row.",
+};
 
 export function LayoutControls({
   settings,
@@ -19,28 +37,32 @@ export function LayoutControls({
           Give a large screen room to breathe, or keep everything within reach.
         </p>
       </div>
-      <label>
-        Dashboard width
-        <select
-          value={settings.content_width}
-          onChange={(e) => update("content_width", e.target.value)}
-        >
-          <option value="focused">Focused · 1100 px</option>
-          <option value="standard">Standard · 1408 px</option>
-          <option value="wide">Wide · 1760 px</option>
-          <option value="full">Full screen</option>
-        </select>
-      </label>
+      {/* The choices that change the dashboard most are visible at once. */}
+      <Segmented
+        label="Application style"
+        value={settings.card_style}
+        options={styleOptions}
+        onChange={(value) => update("card_style", value)}
+        hint={styleHints[settings.card_style]}
+      />
+      <Segmented
+        label="Groups per row"
+        value={settings.group_columns}
+        options={groupOptions}
+        onChange={(value) => update("group_columns", value)}
+        hint="Automatic lets small categories sit side by side."
+      />
       <div className="form-grid">
         <label>
-          Groups per row
+          Dashboard width
           <select
-            value={settings.group_columns}
-            onChange={(e) => update("group_columns", e.target.value)}
+            value={settings.content_width}
+            onChange={(e) => update("content_width", e.target.value)}
           >
-            <option value="1">One group</option>
-            <option value="2">Two groups</option>
-            <option value="3">Three groups</option>
+            <option value="focused">Focused · 1100 px</option>
+            <option value="standard">Standard · 1408 px</option>
+            <option value="wide">Wide · 1760 px</option>
+            <option value="full">Full screen</option>
           </select>
         </label>
         <label>
@@ -58,17 +80,10 @@ export function LayoutControls({
           </select>
         </label>
       </div>
-      <label>
-        Application style
-        <select
-          value={settings.card_style}
-          onChange={(e) => update("card_style", e.target.value)}
-        >
-          <option value="cards">Cards · icon and details</option>
-          <option value="tiles">Tiles · centered icons</option>
-          <option value="list">List · one application per row</option>
-        </select>
-      </label>
+      <div className="settings-section-heading settings-subsection">
+        <h3>Search and status</h3>
+        <p>What the dashboard does besides showing your applications.</p>
+      </div>
       <label className="check-row">
         <input
           type="checkbox"
@@ -124,10 +139,10 @@ export function LayoutControls({
         onClick={() =>
           onChange({
             ...settings,
-            content_width: "standard",
-            columns: "auto",
-            group_columns: "1",
-            card_style: "cards",
+            content_width: defaults.content_width,
+            columns: defaults.columns,
+            group_columns: defaults.group_columns,
+            card_style: defaults.card_style,
           })
         }
       >

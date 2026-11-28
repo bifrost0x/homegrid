@@ -116,6 +116,7 @@ export const COMMON_WORDS: ReadonlySet<string> = new Set([
   "meta",
   "micro",
   "monitor",
+  "monitoring",
   "msi",
   "music",
   "nas",
@@ -175,6 +176,110 @@ export const COMMON_WORDS: ReadonlySet<string> = new Set([
 ]);
 const MIN_EXTENDED_KEY = 3;
 
+// Descriptive words that upstream aliases of extended logos join into phrases
+// such as "mediaserver", "adblocker" or "remoteaccess". A phrase made only of
+// such words describes a kind of service, not a product, so "Jellyfin Media
+// Server" stays Jellyfin instead of matching Serviio's "mediaserver".
+const DESCRIPTIVE_WORDS: ReadonlySet<string> = new Set([
+  "access",
+  "ad",
+  "agenda",
+  "analytics",
+  "application",
+  "assistant",
+  "audio",
+  "auth",
+  "automation",
+  "blocker",
+  "book",
+  "books",
+  "budget",
+  "calendar",
+  "camera",
+  "cluster",
+  "comic",
+  "container",
+  "control",
+  "data",
+  "database",
+  "desktop",
+  "dns",
+  "docker",
+  "document",
+  "documents",
+  "download",
+  "downloader",
+  "editor",
+  "engine",
+  "feed",
+  "file",
+  "finance",
+  "gallery",
+  "game",
+  "gaming",
+  "git",
+  "image",
+  "infrastructure",
+  "library",
+  "management",
+  "manager",
+  "metadata",
+  "news",
+  "note",
+  "open",
+  "panel",
+  "password",
+  "personal",
+  "photo",
+  "player",
+  "private",
+  "provider",
+  "proxy",
+  "recipe",
+  "remote",
+  "rss",
+  "search",
+  "secret",
+  "secrets",
+  "secure",
+  "security",
+  "service",
+  "services",
+  "site",
+  "smart",
+  "source",
+  "stream",
+  "streaming",
+  "surveillance",
+  "sync",
+  "system",
+  "task",
+  "tracker",
+  "tracking",
+  "vpn",
+  "website",
+]);
+
+function descriptiveWord(word: string) {
+  return (
+    DESCRIPTIVE_WORDS.has(word) ||
+    COMMON_WORDS.has(word) ||
+    GENERIC_LABELS.has(word)
+  );
+}
+
+/** Whether a key splits entirely into two or more descriptive words. */
+function descriptivePhrase(key: string) {
+  // words[i] counts the words of the best split of key.slice(0, i).
+  const words = new Array<number>(key.length + 1).fill(-1);
+  words[0] = 0;
+  for (let end = 1; end <= key.length; end++)
+    for (let start = 0; start < end; start++)
+      if (words[start] >= 0 && descriptiveWord(key.slice(start, end)))
+        words[end] = Math.max(words[end], words[start] + 1);
+  return words[key.length] >= 2;
+}
+
 // Keys shorter than this (curated aliases such as "ha", "jf" or "pve") only
 // match a complete name or hostname label, never a word inside a longer name.
 const MIN_PARTIAL_KEY = 4;
@@ -198,15 +303,19 @@ function buildIndexes(services: readonly ServiceIcon[]) {
   const keys = new Map<string, ServiceIcon>();
   const exactOnly = new Map<string, ServiceIcon>();
   for (const service of services) {
-    for (const key of [
+    const candidates = [
       serviceKey(service.id),
       serviceKey(service.name),
       ...service.aliases,
-    ]) {
+    ];
+    for (const [position, key] of candidates.entries()) {
       if (key.length < 2 || GENERIC_LABELS.has(key)) continue;
       if (
         !service.curated &&
-        (key.length < MIN_EXTENDED_KEY || COMMON_WORDS.has(key))
+        (key.length < MIN_EXTENDED_KEY ||
+          COMMON_WORDS.has(key) ||
+          // Ids and names are product names; only aliases describe.
+          (position >= 2 && descriptivePhrase(key)))
       )
         continue;
       // "Vault" alone usually means Vaultwarden; never guess HashiCorp Vault.

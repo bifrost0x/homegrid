@@ -22,7 +22,9 @@ it("previews a chosen background locally and never uploads a cancelled draft", a
   );
   await userEvent.click(screen.getByLabelText("Subtle background blur"));
   expect(preview).toHaveClass("blurred");
-  await userEvent.click(screen.getByRole("button", { name: "Discard and close" }));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Discard and close" }),
+  );
   expect(fetch).not.toHaveBeenCalled();
   expect(save).not.toHaveBeenCalled();
 });
@@ -112,7 +114,9 @@ it("allows keyboard accent selection and closes without saving draft changes", a
   expect(
     screen.getByRole("region", { name: "Appearance preview" }),
   ).toHaveTextContent("Example application");
-  await userEvent.click(screen.getByRole("button", { name: "Discard and close" }));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Discard and close" }),
+  );
   expect(close).toHaveBeenCalledOnce();
   expect(save).not.toHaveBeenCalled();
 });

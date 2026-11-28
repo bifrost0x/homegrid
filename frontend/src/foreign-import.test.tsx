@@ -162,6 +162,66 @@ describe("foreign dashboard configurations", () => {
     ).rejects.toThrow(/not valid JSON or YAML/);
   });
 
+  it("stops a large anchor reused many times before it freezes the tab", async () => {
+    const items = Array.from(
+      { length: 2000 },
+      (_, i) => `    - { name: App ${i}, url: "https://app${i}.home.arpa" }`,
+    ).join("\n");
+    const groups = Array.from(
+      { length: 3 },
+      (_, i) => `  - name: Group ${i}\n    items: *shared`,
+    ).join("\n");
+    await expect(
+      parseConfiguration(
+        `shared: &shared\n${items}\nservices:\n${groups}\n`,
+        "config.yml",
+      ),
+    ).rejects.toThrow(/more than 5000 applications/);
+  });
+
+  it("reads YAML flow style even though it starts like JSON", async () => {
+    const result = await parseConfiguration(
+      "{services: [{name: Media, items: [{name: Plex, url: 'https://plex.home.arpa'}]}]}",
+      "config.yml",
+    );
+    expect(result.format).toBe("Homer");
+    expect((result.data as { apps: unknown[] }).apps).toHaveLength(1);
+  });
+
+  it("skips an empty Homepage group instead of rejecting the file", async () => {
+    const result = await parseConfiguration(
+      "- Planned:\n- Media:\n    - Plex:\n        href: https://plex.home.arpa\n",
+      "services.yaml",
+    );
+    expect(result.format).toBe("Homepage");
+    expect((result.data as { apps: { name: string }[] }).apps).toEqual([
+      expect.objectContaining({ name: "Plex", category: "Media" }),
+    ]);
+  });
+
+  it("converts another dashboard's JSON and explains unsupported JSON", async () => {
+    const homer = await parseConfiguration(
+      JSON.stringify({
+        services: [
+          { name: "Media", items: [{ name: "Plex", url: "https://plex.lan" }] },
+        ],
+      }),
+      "config.json",
+    );
+    expect(homer.format).toBe("Homer");
+    await expect(
+      parseConfiguration(
+        JSON.stringify({ schemaVersion: 1, apps: [{ name: "Plex" }] }),
+        "board.json",
+      ),
+    ).rejects.toThrow(/format HomeGrid cannot import/);
+    // HomeGrid's own simple list still goes to the server unchanged.
+    expect(await parseConfiguration('{"apps":[]}', "list.json")).toEqual({
+      data: { apps: [] },
+      skipped: 0,
+    });
+  });
+
   it("clips names, categories and descriptions to the server limits", () => {
     const result = convertForeignConfig({
       sections: [

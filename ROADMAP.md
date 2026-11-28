@@ -18,7 +18,6 @@ promise; issues, pull requests and release notes are the source of truth.
 
 - **Offline shell** for the installed web app, without caching dashboard data
   beyond the session.
-- **Automatic group layout** that places small categories side by side.
 
 ## Out of scope for now
 

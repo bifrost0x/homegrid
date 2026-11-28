@@ -124,8 +124,12 @@ try {
         assert.deepEqual(await api("/settings"), original);
         await dialog.getByRole("tab", { name: "Layout", exact: true }).click();
         await dialog
-          .getByRole("combobox", { name: "Groups per row", exact: true })
-          .selectOption(original.group_columns === "2" ? "1" : "2");
+          .getByRole("radiogroup", { name: "Groups per row", exact: true })
+          .getByRole("radio", {
+            name: original.group_columns === "2" ? "One" : "Two",
+            exact: true,
+          })
+          .check();
         await actionsVisible();
         await scan(`Layout ${width}×${height}`);
         await dialog
@@ -237,11 +241,9 @@ try {
       const touch = await mobile.newPage();
       try {
         await touch.goto(base);
-        const card = touch
-          .getByTestId("application-card")
-          .filter({
-            has: touch.locator(".app-copy strong", { hasText: app.name }),
-          });
+        const card = touch.getByTestId("application-card").filter({
+          has: touch.locator(".app-copy strong", { hasText: app.name }),
+        });
         await card.locator(".favorite-toggle").tap();
         await expect(card.locator(".favorite-toggle")).toHaveAttribute(
           "aria-pressed",

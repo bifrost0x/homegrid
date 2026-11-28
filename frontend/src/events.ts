@@ -7,8 +7,11 @@ import type { Application, Session } from "./lib";
  */
 interface HomeGridEvents {
   "homegrid:unauthorized": undefined;
+  /** This tab is signing out; the requests that fail afterwards are expected. */
+  "homegrid:signing-out": undefined;
   "homegrid:session-refreshed": Session;
-  "homegrid:undo-available": undefined;
+  /** The undo token of a change made in this tab. */
+  "homegrid:undo-available": string;
   "homegrid:configure-example": Application;
   "homegrid:credits-changed": boolean;
 }

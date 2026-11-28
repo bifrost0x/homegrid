@@ -97,11 +97,31 @@ await request(
   { name: "Invalid", unknown: true },
   400,
 );
-await request("POST", "/api/categories", { name: "\u0000Control" }, 400);
+// Control characters never reach the database: they become spaces.
+const controlCategory = await (
+  await request("POST", "/api/categories", { name: "\u0000Con\ttrol" }, 201)
+).json();
+assert.equal(controlCategory.name, "Con trol");
+await request(
+  "DELETE",
+  `/api/categories/${controlCategory.id}`,
+  undefined,
+  204,
+);
+const controlApp = await (
+  await request(
+    "POST",
+    "/api/apps",
+    { name: "\u0000Control", url: "https://example.com", category_id: 1 },
+    201,
+  )
+).json();
+assert.equal(controlApp.name, "Control");
+await request("DELETE", `/api/apps/${controlApp.id}`, undefined, 204);
 await request(
   "POST",
   "/api/apps",
-  { name: "\u0000Control", url: "https://example.com", category_id: 1 },
+  { name: "\u0000\t", url: "https://example.com", category_id: 1 },
   400,
 );
 await request("PUT", "/api/apps/reorder", { ids: [] }, 400);
