@@ -27,6 +27,7 @@ function request(path, headers = {}, method = "GET") {
 }
 const html = await request("/", { "Accept-Encoding": "gzip" });
 assert.equal(html.status, 200);
+assert.equal(html.headers["cache-control"], "no-cache", "HTML is revalidated");
 assert.equal(
   html.headers["content-encoding"],
   undefined,
@@ -78,6 +79,27 @@ for (const path of paths) {
   assert.equal(range.status, 206);
   assert.equal(range.headers["content-encoding"], undefined);
   assert.deepEqual(range.body, plain.body.subarray(0, 16));
+  if (path.startsWith("/assets/")) {
+    for (const response of [plain, gzip]) {
+      assert.equal(
+        response.headers["cache-control"],
+        "public, max-age=31536000, immutable",
+        `hashed asset cached long-term ${path}`,
+      );
+    }
+  }
+  assert.match(plain.headers.etag, /^"[^"]+"$/, `strong validator ${path}`);
+  assert.notEqual(
+    plain.headers.etag,
+    gzip.headers.etag,
+    "each encoding has its own validator",
+  );
+  const revalidated = await request(path, {
+    "Accept-Encoding": "gzip",
+    "If-None-Match": gzip.headers.etag,
+  });
+  assert.equal(revalidated.status, 304, `validator honored ${path}`);
+  assert.equal(revalidated.body.length, 0);
   results.push({
     path,
     identityBytes: plain.body.length,
@@ -98,6 +120,11 @@ for (const path of [
     response.headers["content-encoding"],
     undefined,
     `no API compression ${path}`,
+  );
+  assert.equal(
+    response.headers["cache-control"],
+    "no-store",
+    `API not cached ${path}`,
   );
 }
 await mkdir(new URL("../test-results/", import.meta.url), { recursive: true });

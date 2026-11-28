@@ -97,6 +97,13 @@ await request(
   { name: "Invalid", unknown: true },
   400,
 );
+await request("POST", "/api/categories", { name: "\u0000Control" }, 400);
+await request(
+  "POST",
+  "/api/apps",
+  { name: "\u0000Control", url: "https://example.com", category_id: 1 },
+  400,
+);
 await request("PUT", "/api/apps/reorder", { ids: [] }, 400);
 if (before.length > 1)
   await request(
@@ -155,6 +162,17 @@ assert.equal(html.headers.get("x-content-type-options"), "nosniff");
 assert.ok(html.headers.get("content-security-policy")?.includes("'self'"));
 await request("POST", "/api/auth/logout", undefined, 204);
 await request("GET", "/api/apps", undefined, 401);
+const anonymousUpload = await request(
+  "GET",
+  `/uploads/${"a".repeat(64)}.png`,
+  undefined,
+  401,
+);
+assert.equal(
+  anonymousUpload.headers.get("cache-control"),
+  "no-store",
+  "refused upload responses are not cached",
+);
 console.log(
   `${checks} production HTTP checks passed; cookies, authorization, CSRF, validation, atomicity, headers and upload rejection verified.`,
 );

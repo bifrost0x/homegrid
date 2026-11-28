@@ -49,7 +49,7 @@ func TestUpgradeFromInitialSchemaPreservesData(t *testing.T) {
 	}
 	var n int
 	upgraded.DB.QueryRow("SELECT count(*) FROM schema_migrations").Scan(&n)
-	if n != 4 {
+	if n != 5 {
 		t.Fatal("pending migrations missing", n)
 	}
 }

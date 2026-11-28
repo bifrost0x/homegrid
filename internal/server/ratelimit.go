@@ -94,21 +94,26 @@ func limitKey(ip string) string {
 	return addr.String()
 }
 
-func (s *Server) passwordWork(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.limiter.allow(limitKey(s.clientIP(r)), time.Now()) {
-			w.Header().Set("Retry-After", "300")
-			fail(w, 429, "rate_limit", "Too many password attempts. Try again later.")
-			return
-		}
-		select {
-		case s.passwordSlots <- struct{}{}:
-			defer func() { <-s.passwordSlots }()
-		default:
-			w.Header().Set("Retry-After", "2")
-			fail(w, 429, "rate_limit", "Please try again shortly")
-			return
-		}
-		next(w, r)
+// passwordWork runs work, which verifies or hashes a password, within the
+// sign-in limit and the bounded argon2 concurrency, and reports whether it ran;
+// otherwise it has answered with 429. Callers read the request body first, so
+// a client that stalls its body never holds a slot. The slot is taken before
+// the attempt is counted, so requests turned away while every slot is busy do
+// not use up a client's attempts.
+func (s *Server) passwordWork(w http.ResponseWriter, r *http.Request, work func()) bool {
+	select {
+	case s.passwordSlots <- struct{}{}:
+		defer func() { <-s.passwordSlots }()
+	default:
+		w.Header().Set("Retry-After", "2")
+		fail(w, 429, "rate_limit", "Please try again shortly")
+		return false
 	}
+	if !s.limiter.allow(limitKey(s.clientIP(r)), time.Now()) {
+		w.Header().Set("Retry-After", "300")
+		fail(w, 429, "rate_limit", "Too many password attempts. Try again later.")
+		return false
+	}
+	work()
+	return true
 }

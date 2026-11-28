@@ -27,30 +27,45 @@ func (s *Server) frontend(w http.ResponseWriter, r *http.Request) {
 		s.serveStatic(w, r, p, asset)
 		return
 	}
-	b, e := fs.ReadFile(s.assets, p)
+	name := p
+	b, e := fs.ReadFile(s.assets, name)
 	if e != nil {
 		if strings.Contains(path.Base(p), ".") {
 			http.NotFound(w, r)
 			return
 		}
-		b, e = fs.ReadFile(s.assets, "index.html")
+		name = "index.html"
+		b, e = fs.ReadFile(s.assets, name)
 	}
 	if e != nil {
 		http.Error(w, "Build the frontend with npm ci and npm run build in frontend/ before starting HomeGrid.", 503)
 		return
 	}
-	switch path.Ext(p) {
+	switch path.Ext(name) {
 	case ".webmanifest":
 		// The distroless image has no MIME database to resolve this extension.
 		w.Header().Set("Content-Type", "application/manifest+json")
 		w.Header().Set("Cache-Control", "no-cache")
 	case ".ico":
 		w.Header().Set("Content-Type", "image/x-icon")
-		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.Header().Set("Cache-Control", cacheControl(name))
 	case ".html", "":
 		w.Header().Set("Cache-Control", "no-cache")
 	default:
-		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.Header().Set("Cache-Control", cacheControl(name))
 	}
-	http.ServeContent(w, r, p, time.Time{}, bytes.NewReader(b))
+	w.Header().Set("ETag", s.embeddedTag(name, b))
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(b))
+}
+
+// embeddedTag returns the ETag of an embedded file, computed on first use.
+// Embedded files never change while the server runs, and the cache holds at
+// most one entry per embedded file.
+func (s *Server) embeddedTag(name string, data []byte) string {
+	if tag, ok := s.etags.Load(name); ok {
+		return tag.(string)
+	}
+	tag := contentTag(data)
+	s.etags.Store(name, tag)
+	return tag
 }

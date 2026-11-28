@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"github.com/bifrost0x/homegrid/internal/store"
 	"net/http"
 	"strings"
@@ -14,45 +15,54 @@ func (s *Server) listCategories(w http.ResponseWriter, r *http.Request) {
 	v, e := s.cfg.Store.Categories(r.Context())
 	s.result(w, 200, v, e)
 }
+
+// saveApp creates an application from POST, with defaults for omitted fields,
+// or applies the fields of a PATCH body to the stored application.
 func (s *Server) saveApp(w http.ResponseWriter, r *http.Request) {
-	v := store.App{CategoryID: 1, OpenInNewTab: true}
-	if !decode(w, r, &v, 1<<20) {
-		return
-	}
-	create := r.Method == "POST"
-	status := 200
-	if create {
-		status = 201
-		v.ID = 0
-	} else {
-		n, ok := id(w, r)
-		if !ok {
+	if r.Method == "POST" {
+		v := store.App{CategoryID: 1, OpenInNewTab: true}
+		if !decode(w, r, &v, 1<<20) {
 			return
 		}
-		v.ID = n
+		v.ID = 0
+		a, e := s.cfg.Store.SaveApp(r.Context(), v, true)
+		s.result(w, 201, a, e)
+		return
 	}
-	a, e := s.cfg.Store.SaveApp(r.Context(), v, create)
-	s.result(w, status, a, e)
+	n, ok := id(w, r)
+	if !ok {
+		return
+	}
+	// The body is read before the update transaction starts, so a slow client
+	// never holds the database connection.
+	var patch json.RawMessage
+	if !decode(w, r, &patch, 1<<20) {
+		return
+	}
+	a, e := s.cfg.Store.UpdateApp(r.Context(), n, overlay[store.App](patch))
+	s.result(w, 200, a, e)
 }
 func (s *Server) saveCategory(w http.ResponseWriter, r *http.Request) {
-	var v store.Category
-	if !decode(w, r, &v, 1<<20) {
-		return
-	}
-	create := r.Method == "POST"
-	status := 200
-	if create {
-		status = 201
-		v.ID = 0
-	} else {
-		n, ok := id(w, r)
-		if !ok {
+	if r.Method == "POST" {
+		var v store.Category
+		if !decode(w, r, &v, 1<<20) {
 			return
 		}
-		v.ID = n
+		v.ID = 0
+		c, e := s.cfg.Store.SaveCategory(r.Context(), v, true)
+		s.result(w, 201, c, e)
+		return
 	}
-	c, e := s.cfg.Store.SaveCategory(r.Context(), v, create)
-	s.result(w, status, c, e)
+	n, ok := id(w, r)
+	if !ok {
+		return
+	}
+	var patch json.RawMessage
+	if !decode(w, r, &patch, 1<<20) {
+		return
+	}
+	c, e := s.cfg.Store.UpdateCategory(r.Context(), n, overlay[store.Category](patch))
+	s.result(w, 200, c, e)
 }
 func resourceKind(r *http.Request) string {
 	if strings.HasPrefix(r.URL.Path, "/api/categories") {
