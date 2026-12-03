@@ -8,9 +8,11 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -276,4 +278,116 @@ func TestCleanTitle(t *testing.T) {
 	if got := cleanTitle("  a\n\tb  "); got != "a b" {
 		t.Fatalf("got %q", got)
 	}
+}
+
+func TestSameService(t *testing.T) {
+	parse := func(s string) *url.URL {
+		u, e := url.Parse(s)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return u
+	}
+	for _, tc := range []struct {
+		entered, target string
+		want            bool
+	}{
+		{"http://nas.lan:5000/", "http://nas.lan:5000/icon.png", true},
+		{"http://NAS.lan.:5000/", "http://nas.lan:5000/x", true},
+		{"http://nas.lan:5000/", "https://nas.lan:5001/", true},
+		{"http://nas.lan/", "https://nas.lan/", true},
+		{"http://nas.lan/", "http://nas.lan:80/", true},
+		{"http://bücher.lan/", "http://xn--bcher-kva.lan/", true},
+		{"http://[2001:db8::1]/", "http://[2001:db8:0::1]/", true},
+		{"http://nas.lan:5000/", "http://nas.lan:5001/", false},
+		{"https://nas.lan/", "http://nas.lan/", false},
+		{"https://nas.lan:8443/", "https://nas.lan:9443/", false},
+		{"http://nas.lan/", "http://router.lan/", false},
+		{"http://nas.lan/", "ftp://nas.lan/", false},
+		{"http://172.17.0.5:8001/", "http://172.17.0.5:8002/", false},
+	} {
+		if got := sameService(parse(tc.entered), parse(tc.target)); got != tc.want {
+			t.Errorf("%s -> %s: got %v", tc.entered, tc.target, got)
+		}
+	}
+}
+
+// TestDiscoverStaysWithinTheEnteredService serves a page whose links, manifest
+// and redirects point at other services; none of them may be contacted.
+func TestDiscoverStaysWithinTheEnteredService(t *testing.T) {
+	var mu sync.Mutex
+	var foreign []string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		foreign = append(foreign, r.Host+r.URL.RequestURI())
+		mu.Unlock()
+		w.Write(pngBytes(t, 128, 128, color.NRGBA{R: 255, A: 255}))
+	}))
+	defer other.Close()
+	_, otherPort, _ := net.SplitHostPort(other.Listener.Addr().String())
+	otherHost := "http://localhost:" + otherPort
+	var service *httptest.Server
+	service = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html")
+			w.Write([]byte(`<title>Service</title>
+				<link rel="manifest" href="` + other.URL + `/manifest.json">
+				<link rel="apple-touch-icon" href="` + otherHost + `/api/v1/delete?id=1">
+				<link rel="icon" sizes="512x512" href="` + other.URL + `/cgi-bin/action?do=reboot">
+				<link rel="icon" href="/redirect">`))
+		case "/redirect":
+			http.Redirect(w, r, otherHost+"/redirected?x=1", http.StatusFound)
+		case "/favicon.ico":
+			w.Write(pngBytes(t, 64, 64, color.NRGBA{B: 255, A: 255}))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer service.Close()
+	found, e := New(allowAll).Discover(context.Background(), service.URL+"/")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if found.Title != "Service" {
+		t.Fatal(found.Title)
+	}
+	if r, _, b, _ := found.Icon.At(1, 1).RGBA(); r != 0 || b == 0 {
+		t.Fatal("icon came from another service")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(foreign) != 0 {
+		t.Fatal("contacted another service", foreign)
+	}
+}
+
+// TestDiscoverIgnoresSignInPortalOnAnotherHost covers forward authentication:
+// the service redirects every path to a portal whose title and icon must not
+// be adopted.
+func TestDiscoverIgnoresSignInPortalOnAnotherHost(t *testing.T) {
+	var portalHits sync.Map
+	portal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		portalHits.Store(r.URL.Path, true)
+		if r.URL.Path == "/icon.png" {
+			w.Write(pngBytes(t, 128, 128, color.NRGBA{R: 255, A: 255}))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte(`<title>Login - Authelia</title><link rel="icon" href="/icon.png">`))
+	}))
+	defer portal.Close()
+	_, port, _ := net.SplitHostPort(portal.Listener.Addr().String())
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://localhost:"+port+"/?rd="+r.URL.Path, http.StatusFound)
+	}))
+	defer service.Close()
+	found, e := New(allowAll).Discover(context.Background(), service.URL)
+	if !errors.Is(e, ErrNotFound) || found.Title != "" {
+		t.Fatal("portal result adopted", found.Title, e)
+	}
+	portalHits.Range(func(k, _ any) bool {
+		t.Error("portal contacted", k)
+		return true
+	})
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/bifrost0x/homegrid/internal/store"
 	_ "golang.org/x/image/webp"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"image/png"
 	"io"
@@ -21,8 +22,8 @@ import (
 
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	select {
-	case s.imageSlots <- struct{}{}:
-		defer func() { <-s.imageSlots }()
+	case s.uploadSlots <- struct{}{}:
+		defer func() { <-s.uploadSlots }()
 	default:
 		fail(w, 429, "rate_limit", "Please try the image upload again shortly")
 		return
@@ -62,6 +63,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "validation", "Image could not be decoded")
 		return
 	}
+	img = encodable(img)
 	var out bytes.Buffer
 	ext := "png"
 	if format == "jpeg" {
@@ -80,6 +82,45 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	write(w, 201, map[string]string{"url": url})
+}
+
+// encodable converts decoded images that the PNG and JPEG encoders would read
+// pixel by pixel through color.Color, which allocates for every pixel and more
+// than doubled the memory one upload needs. 16-bit images become 8-bit, the
+// depth browsers display, and CMYK becomes RGB. Both conversions reuse the
+// decoded pixel buffer: every output byte is written at or before the offset
+// of the input bytes it is computed from.
+func encodable(img image.Image) image.Image {
+	switch m := img.(type) {
+	case *image.NRGBA64:
+		return &image.NRGBA{Pix: highBytes(m.Pix, m.Stride, 4*m.Rect.Dx(), m.Rect.Dy()), Stride: 4 * m.Rect.Dx(), Rect: m.Rect}
+	case *image.RGBA64:
+		return &image.RGBA{Pix: highBytes(m.Pix, m.Stride, 4*m.Rect.Dx(), m.Rect.Dy()), Stride: 4 * m.Rect.Dx(), Rect: m.Rect}
+	case *image.Gray16:
+		return &image.Gray{Pix: highBytes(m.Pix, m.Stride, m.Rect.Dx(), m.Rect.Dy()), Stride: m.Rect.Dx(), Rect: m.Rect}
+	case *image.CMYK:
+		for y := 0; y < m.Rect.Dy(); y++ {
+			row := m.Pix[y*m.Stride : y*m.Stride+4*m.Rect.Dx()]
+			for i := 0; i < len(row); i += 4 {
+				row[i], row[i+1], row[i+2] = color.CMYKToRGB(row[i], row[i+1], row[i+2], row[i+3])
+				row[i+3] = 0xff
+			}
+		}
+		return &image.RGBA{Pix: m.Pix, Stride: m.Stride, Rect: m.Rect}
+	}
+	return img
+}
+
+// highBytes keeps the most significant byte of each big-endian 16-bit sample
+// and packs the rows, in place.
+func highBytes(pix []byte, stride, samples, rows int) []byte {
+	for y := 0; y < rows; y++ {
+		src, dst := pix[y*stride:], pix[y*samples:]
+		for i := 0; i < samples; i++ {
+			dst[i] = src[2*i]
+		}
+	}
+	return pix[:samples*rows]
 }
 
 // storeImage saves already re-encoded image bytes under their content hash and
@@ -232,5 +273,10 @@ func (s *Server) serveUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", "inline")
+	// The name is the SHA-256 of the content, so it never refers to other
+	// bytes and browsers may keep the image. It stays private because
+	// uploads are only served with a session.
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	w.Header().Set("ETag", `"`+strings.TrimSuffix(name, filepath.Ext(name))+`"`)
 	http.ServeContent(w, r, name, info.ModTime(), f)
 }

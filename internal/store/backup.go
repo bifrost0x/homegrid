@@ -5,9 +5,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -28,23 +30,57 @@ type Preview struct {
 	Duplicates int `json:"duplicates"`
 }
 
+const supportedImports = "choose a HomeGrid backup or a Homepage, Homer or Dashy configuration"
+
 func decodeStrict(b []byte, v any) error {
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
 	if e := d.Decode(v); e != nil {
-		return fmt.Errorf("%w: malformed import: %v", ErrInvalid, e)
+		// encoding/json has no error type for unknown fields; its message
+		// names the field and would otherwise reach the user verbatim.
+		var typeErr *json.UnmarshalTypeError
+		if field, ok := strings.CutPrefix(e.Error(), "json: unknown field "); ok {
+			return fmt.Errorf("%w: unsupported field %s; %s", ErrInvalid, field, supportedImports)
+		}
+		if errors.As(e, &typeErr) && typeErr.Field != "" {
+			return fmt.Errorf("%w: field %q has an unsupported value; %s", ErrInvalid, typeErr.Field, supportedImports)
+		}
+		return fmt.Errorf("%w: unsupported file; %s", ErrInvalid, supportedImports)
 	}
 	if e := d.Decode(new(any)); e != io.EOF {
 		return fmt.Errorf("%w: import must contain one JSON object", ErrInvalid)
 	}
 	return nil
 }
+
+// entryError names the import entry a validation error belongs to, so one bad
+// entry in a long file can be found. The name is shortened and quoted with
+// escapes because it may itself be what is invalid.
+func entryError(kind string, n int, name string, e error) error {
+	label := kind + " " + strconv.Itoa(n)
+	if name = strings.TrimSpace(name); name != "" {
+		label += fmt.Sprintf(" (%q)", shorten(name, 40))
+	}
+	return fmt.Errorf("%w: %s: %s", ErrInvalid, label, strings.TrimPrefix(e.Error(), ErrInvalid.Error()+": "))
+}
+
+func shorten(s string, runes int) string {
+	n := 0
+	for i := range s {
+		if n == runes {
+			return s[:i] + "…"
+		}
+		n++
+	}
+	return s
+}
+
 func ParseImport(raw []byte) (ImportData, error) {
 	var header struct {
 		Version int `json:"version"`
 	}
 	if e := json.Unmarshal(raw, &header); e != nil {
-		return ImportData{}, fmt.Errorf("%w: malformed import", ErrInvalid)
+		return ImportData{}, fmt.Errorf("%w: unsupported file; %s", ErrInvalid, supportedImports)
 	}
 	out := ImportData{}
 	if header.Version != 0 {
@@ -57,7 +93,7 @@ func ParseImport(raw []byte) (ImportData, error) {
 		}
 		b.Settings = normalizeSettings(b.Settings)
 		if e := ValidateSettings(b.Settings); e != nil {
-			return out, e
+			return out, fmt.Errorf("%w: Settings: %s", ErrInvalid, strings.TrimPrefix(e.Error(), ErrInvalid.Error()+": "))
 		}
 		out = ImportData{Apps: b.Apps, Categories: b.Categories, Settings: &b.Settings}
 	} else {
@@ -78,7 +114,7 @@ func ParseImport(raw []byte) (ImportData, error) {
 		}
 		out.Categories = []Category{{ID: 1, Name: "General"}}
 		byName := map[string]int64{"General": 1}
-		for _, a := range b.Apps {
+		for i, a := range b.Apps {
 			name := strings.TrimSpace(a.Category)
 			if name == "" {
 				name = "General"
@@ -87,7 +123,13 @@ func ParseImport(raw []byte) (ImportData, error) {
 			if !ok {
 				id = int64(len(out.Categories) + 1)
 				byName[name] = id
-				out.Categories = append(out.Categories, Category{ID: id, Name: name, SortOrder: len(out.Categories)})
+				c := Category{ID: id, Name: name, SortOrder: len(out.Categories)}
+				// The file lists categories only as application fields, so
+				// the error names the application.
+				if e := ValidateCategory(&c); e != nil {
+					return out, entryError("Application", i+1, a.Name, e)
+				}
+				out.Categories = append(out.Categories, c)
 			}
 			out.Apps = append(out.Apps, App{Name: a.Name, URL: a.URL, Icon: a.Icon, Description: strings.TrimSpace(a.Description), CategoryID: id, SortOrder: len(out.Apps), OpenInNewTab: true})
 		}
@@ -99,11 +141,12 @@ func ParseImport(raw []byte) (ImportData, error) {
 	hasDefault := false
 	for i := range out.Categories {
 		c := &out.Categories[i]
+		name := c.Name
 		if e := ValidateCategory(c); e != nil {
-			return out, e
+			return out, entryError("Category", i+1, name, e)
 		}
 		if c.ID < 1 || ids[c.ID] {
-			return out, fmt.Errorf("%w: duplicate or invalid category ID", ErrInvalid)
+			return out, entryError("Category", i+1, name, fmt.Errorf("%w: duplicate or invalid category ID", ErrInvalid))
 		}
 		ids[c.ID] = true
 		if c.ID == 1 {
@@ -116,15 +159,21 @@ func ParseImport(raw []byte) (ImportData, error) {
 	}
 	for i := range out.Apps {
 		a := &out.Apps[i]
+		name := a.Name
 		if e := ValidateApp(a); e != nil {
-			return out, e
+			return out, entryError("Application", i+1, name, e)
 		}
 		if !ids[a.CategoryID] {
-			return out, fmt.Errorf("%w: app references unknown category", ErrInvalid)
+			return out, entryError("Application", i+1, name, fmt.Errorf("%w: refers to a category that is not in the file", ErrInvalid))
 		}
 	}
 	return out, nil
 }
+
+// NormalizedURL is the key merge imports use to skip applications that already
+// exist. Fragments that route inside single-page applications (#/…, #!…, or
+// containing a slash) name different pages and are kept; plain in-page anchors
+// are not.
 func NormalizedURL(v string) string {
 	u, e := url.Parse(v)
 	if e != nil {
@@ -132,8 +181,15 @@ func NormalizedURL(v string) string {
 	}
 	u.Scheme = strings.ToLower(u.Scheme)
 	u.Host = strings.ToLower(u.Host)
-	u.Fragment = ""
-	u.Path = strings.TrimRight(u.Path, "/")
+	if !strings.HasPrefix(u.Fragment, "!") && !strings.Contains(u.Fragment, "/") {
+		u.Fragment, u.RawFragment = "", ""
+	}
+	// Trim the escaped form: trimming Path alone drops RawPath, which would
+	// make a%2Fb equal a/b.
+	escaped := strings.TrimRight(u.EscapedPath(), "/")
+	if p, e := url.PathUnescape(escaped); e == nil {
+		u.Path, u.RawPath = p, escaped
+	}
 	if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") {
 		u.Host = u.Hostname()
 		if strings.Contains(u.Host, ":") {

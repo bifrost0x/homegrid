@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -198,13 +199,22 @@ func ValidateApp(a *App) error {
 	default:
 		return fmt.Errorf("%w: choose a supported icon color", ErrInvalid)
 	}
-	a.Name = strings.TrimSpace(a.Name)
+	a.Name = cleanName(a.Name)
 	a.URL = strings.TrimSpace(a.URL)
 	if a.CategoryID == 0 {
 		a.CategoryID = 1
 	}
-	if !utf8.ValidString(a.Name) || len(a.Name) < 1 || len(a.Name) > 100 || len(a.Description) > 500 || len(a.URL) > 2048 || !ValidIcon(a.Icon) {
-		return fmt.Errorf("%w: name, description, URL or icon is invalid", ErrInvalid)
+	if e := validName("name", a.Name, 100); e != nil {
+		return e
+	}
+	if len(a.Description) > 500 {
+		return byteLimit("description", 500)
+	}
+	if len(a.URL) > 2048 {
+		return fmt.Errorf("%w: use a URL of at most 2048 bytes", ErrInvalid)
+	}
+	if !ValidIcon(a.Icon) {
+		return fmt.Errorf("%w: choose a supported icon", ErrInvalid)
 	}
 	u, e := url.Parse(a.URL)
 	if e != nil || u.Host == "" || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
@@ -215,6 +225,42 @@ func ValidateApp(a *App) error {
 	}
 	return nil
 }
+
+// cleanName turns tabs, line breaks and other control characters into single
+// spaces and trims the result. Names are one line of text; SQLite's length()
+// also stops at a NUL character, so none may reach the database. Earlier
+// versions stored such characters, so they are replaced rather than refused:
+// refusing them would make every later edit of an affected entry fail.
+func cleanName(v string) string {
+	if strings.ContainsFunc(v, unicode.IsControl) {
+		v = strings.Join(strings.FieldsFunc(v, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }), " ")
+	}
+	return strings.TrimSpace(v)
+}
+
+// validName checks a display name cleaned by cleanName. Limits count UTF-8
+// bytes, which keeps the database's character-count constraint satisfied.
+func validName(field, v string, limit int) error {
+	switch {
+	case v == "":
+		return fmt.Errorf("%w: enter a %s", ErrInvalid, field)
+	case !utf8.ValidString(v):
+		return fmt.Errorf("%w: %s contains invalid characters", ErrInvalid, field)
+	case len(v) > limit:
+		return byteLimit(field, limit)
+	}
+	return nil
+}
+
+func byteLimit(field string, limit int) error {
+	return fmt.Errorf("%w: %s must be at most %d bytes (accented and non-Latin characters take 2–4 bytes each)", ErrInvalid, field, limit)
+}
+
+// browserHosts converts hostnames the way browsers do (UTS #46 without the
+// STD3 rules), so LAN names with underscores or a hyphen at a label edge are
+// accepted. validBrowserHost still limits the result to letters, digits,
+// hyphens and underscores.
+var browserHosts = idna.New(idna.MapForLookup(), idna.StrictDomainName(false), idna.CheckHyphens(false), idna.BidiRule())
 
 func validBrowserHost(u *url.URL) bool {
 	if strings.HasSuffix(u.Host, ":") {
@@ -237,9 +283,14 @@ func validBrowserHost(u *url.URL) bool {
 	if strings.Contains(host, ":") {
 		return false
 	}
-	ascii, e := idna.Lookup.ToASCII(host)
+	ascii, e := browserHosts.ToASCII(host)
 	if e != nil || ascii == "" {
 		return false
+	}
+	for _, c := range ascii {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') {
+			return false
+		}
 	}
 	labels := strings.Split(strings.TrimSuffix(ascii, "."), ".")
 	last := labels[len(labels)-1]
@@ -257,11 +308,8 @@ func validBrowserHost(u *url.URL) bool {
 	return true
 }
 func ValidateCategory(c *Category) error {
-	c.Name = strings.TrimSpace(c.Name)
-	if len(c.Name) < 1 || len(c.Name) > 80 {
-		return fmt.Errorf("%w: category name must be 1–80 characters", ErrInvalid)
-	}
-	return nil
+	c.Name = cleanName(c.Name)
+	return validName("category name", c.Name, 80)
 }
 func normalizeSettings(v Settings) Settings {
 	defaults := []struct {
@@ -320,11 +368,17 @@ func ValidateSettings(v Settings) error {
 		}
 		return false
 	}
-	if len(strings.TrimSpace(v.Title)) < 1 || len(v.Title) > 100 || !in(v.Theme, "system", "light", "dark") || !in(v.Accent, "sage", "blue", "amber", "rose", "violet", "cyan") || !in(v.Density, "comfortable", "compact") || !in(v.Radius, "rounded", "square") || (v.Background != "" && !ValidUpload(v.Background)) ||
+	if strings.TrimSpace(v.Title) == "" {
+		return fmt.Errorf("%w: enter a title", ErrInvalid)
+	}
+	if len(v.Title) > 100 {
+		return byteLimit("title", 100)
+	}
+	if !in(v.Theme, "system", "light", "dark") || !in(v.Accent, "sage", "blue", "amber", "rose", "violet", "cyan") || !in(v.Density, "comfortable", "compact") || !in(v.Radius, "rounded", "square") || (v.Background != "" && !ValidUpload(v.Background)) ||
 		!validDesign(v.Design) || (v.Wallpaper != "none" && !validPhoto(v.Wallpaper) && !validGradient(v.Wallpaper)) ||
 		(v.CustomAccent != "" && !customAccent.MatchString(v.CustomAccent)) ||
 		!in(v.BackgroundStrength, "subtle", "balanced", "vivid") || !in(v.ContentWidth, "focused", "standard", "wide", "full") ||
-		!in(v.Columns, "auto", "2", "3", "4", "5", "6") || !in(v.GroupColumns, "1", "2", "3") || !in(v.CardStyle, "cards", "tiles", "list") {
+		!in(v.Columns, "auto", "2", "3", "4", "5", "6") || !in(v.GroupColumns, "auto", "1", "2", "3") || !in(v.CardStyle, "cards", "tiles", "list") {
 		return fmt.Errorf("%w: invalid appearance settings", ErrInvalid)
 	}
 	if !in(v.WebSearch, "", "duckduckgo", "startpage", "brave", "google", "bing", "custom") {
@@ -379,7 +433,16 @@ func (s *Store) Categories(ctx context.Context) ([]Category, error) {
 	}
 	return out, rows.Err()
 }
+
+// SaveApp creates an application, or replaces every editable field of an
+// existing one.
 func (s *Store) SaveApp(ctx context.Context, a App, create bool) (App, error) {
+	if !create {
+		return s.UpdateApp(ctx, a.ID, func(stored *App) error {
+			*stored = a
+			return nil
+		})
+	}
 	if e := ValidateApp(&a); e != nil {
 		return a, e
 	}
@@ -388,32 +451,14 @@ func (s *Store) SaveApp(ctx context.Context, a App, create bool) (App, error) {
 		return a, e
 	}
 	defer tx.Rollback()
-	var n int
-	if e = tx.QueryRowContext(ctx, "SELECT count(*) FROM categories WHERE id=?", a.CategoryID).Scan(&n); e != nil {
+	if e = categoryExists(ctx, tx, a.CategoryID); e != nil {
 		return a, e
 	}
-	if n == 0 {
-		return a, fmt.Errorf("%w: category does not exist", ErrInvalid)
-	}
-	var r sql.Result
-	if create {
-		r, e = tx.ExecContext(ctx, "INSERT INTO applications(name,url,description,icon,category_id,sort_order,open_in_new_tab,favorite,icon_color) VALUES(?,?,?,?,?,(SELECT COALESCE(MAX(sort_order)+1,0) FROM applications),?,?,?)", a.Name, a.URL, a.Description, a.Icon, a.CategoryID, a.OpenInNewTab, a.Favorite, a.IconColor)
-		if e == nil {
-			a.ID, e = r.LastInsertId()
-		}
-	} else {
-		r, e = tx.ExecContext(ctx, "UPDATE applications SET name=?,url=?,description=?,icon=?,category_id=?,open_in_new_tab=?,favorite=?,icon_color=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", a.Name, a.URL, a.Description, a.Icon, a.CategoryID, a.OpenInNewTab, a.Favorite, a.IconColor, a.ID)
-		if e == nil {
-			n, e := r.RowsAffected()
-			if e != nil {
-				return a, e
-			}
-			if n == 0 {
-				return a, ErrNotFound
-			}
-		}
-	}
+	r, e := tx.ExecContext(ctx, "INSERT INTO applications(name,url,description,icon,category_id,sort_order,open_in_new_tab,favorite,icon_color) VALUES(?,?,?,?,?,(SELECT COALESCE(MAX(sort_order)+1,0) FROM applications),?,?,?)", a.Name, a.URL, a.Description, a.Icon, a.CategoryID, a.OpenInNewTab, a.Favorite, a.IconColor)
 	if e != nil {
+		return a, e
+	}
+	if a.ID, e = r.LastInsertId(); e != nil {
 		return a, e
 	}
 	if e = tx.QueryRowContext(ctx, "SELECT sort_order FROM applications WHERE id=?", a.ID).Scan(&a.SortOrder); e != nil {
@@ -421,7 +466,67 @@ func (s *Store) SaveApp(ctx context.Context, a App, create bool) (App, error) {
 	}
 	return a, tx.Commit()
 }
+
+// UpdateApp applies change to the stored application and saves the result in
+// one transaction, so fields that change leaves alone keep their stored values
+// even when another request edits them at the same time. An application moved
+// to another category is placed after all others, which puts it at the end of
+// its new category.
+func (s *Store) UpdateApp(ctx context.Context, id int64, change func(*App) error) (App, error) {
+	tx, e := s.DB.BeginTx(ctx, nil)
+	if e != nil {
+		return App{}, e
+	}
+	defer tx.Rollback()
+	var stored App
+	e = tx.QueryRowContext(ctx, "SELECT id,name,url,description,icon,category_id,sort_order,open_in_new_tab,favorite,icon_color FROM applications WHERE id=?", id).Scan(&stored.ID, &stored.Name, &stored.URL, &stored.Description, &stored.Icon, &stored.CategoryID, &stored.SortOrder, &stored.OpenInNewTab, &stored.Favorite, &stored.IconColor)
+	if errors.Is(e, sql.ErrNoRows) {
+		return App{}, ErrNotFound
+	}
+	if e != nil {
+		return App{}, e
+	}
+	a := stored
+	if e = change(&a); e != nil {
+		return a, e
+	}
+	a.ID = stored.ID
+	if e = ValidateApp(&a); e != nil {
+		return a, e
+	}
+	if e = categoryExists(ctx, tx, a.CategoryID); e != nil {
+		return a, e
+	}
+	moved := a.CategoryID != stored.CategoryID
+	if _, e = tx.ExecContext(ctx, "UPDATE applications SET name=?,url=?,description=?,icon=?,category_id=?,open_in_new_tab=?,favorite=?,icon_color=?,sort_order=CASE WHEN ? THEN (SELECT COALESCE(MAX(sort_order)+1,0) FROM applications) ELSE sort_order END,updated_at=CURRENT_TIMESTAMP WHERE id=?", a.Name, a.URL, a.Description, a.Icon, a.CategoryID, a.OpenInNewTab, a.Favorite, a.IconColor, moved, a.ID); e != nil {
+		return a, e
+	}
+	if e = tx.QueryRowContext(ctx, "SELECT sort_order FROM applications WHERE id=?", a.ID).Scan(&a.SortOrder); e != nil {
+		return a, e
+	}
+	return a, tx.Commit()
+}
+
+func categoryExists(ctx context.Context, tx *sql.Tx, id int64) error {
+	var n int
+	if e := tx.QueryRowContext(ctx, "SELECT count(*) FROM categories WHERE id=?", id).Scan(&n); e != nil {
+		return e
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: category does not exist", ErrInvalid)
+	}
+	return nil
+}
+
+// SaveCategory creates a category, or replaces the name and collapsed state of
+// an existing one.
 func (s *Store) SaveCategory(ctx context.Context, c Category, create bool) (Category, error) {
+	if !create {
+		return s.UpdateCategory(ctx, c.ID, func(stored *Category) error {
+			*stored = c
+			return nil
+		})
+	}
 	if e := ValidateCategory(&c); e != nil {
 		return c, e
 	}
@@ -430,28 +535,44 @@ func (s *Store) SaveCategory(ctx context.Context, c Category, create bool) (Cate
 		return c, e
 	}
 	defer tx.Rollback()
-	var r sql.Result
-	if create {
-		r, e = tx.ExecContext(ctx, "INSERT INTO categories(name,sort_order,collapsed) VALUES(?,(SELECT COALESCE(MAX(sort_order)+1,0) FROM categories),?)", c.Name, c.Collapsed)
-		if e == nil {
-			c.ID, e = r.LastInsertId()
-		}
-	} else {
-		r, e = tx.ExecContext(ctx, "UPDATE categories SET name=?,collapsed=? WHERE id=?", c.Name, c.Collapsed, c.ID)
-		if e == nil {
-			n, e := r.RowsAffected()
-			if e != nil {
-				return c, e
-			}
-			if n == 0 {
-				return c, ErrNotFound
-			}
-		}
-	}
+	r, e := tx.ExecContext(ctx, "INSERT INTO categories(name,sort_order,collapsed) VALUES(?,(SELECT COALESCE(MAX(sort_order)+1,0) FROM categories),?)", c.Name, c.Collapsed)
 	if e != nil {
 		return c, e
 	}
+	if c.ID, e = r.LastInsertId(); e != nil {
+		return c, e
+	}
 	if e = tx.QueryRowContext(ctx, "SELECT sort_order FROM categories WHERE id=?", c.ID).Scan(&c.SortOrder); e != nil {
+		return c, e
+	}
+	return c, tx.Commit()
+}
+
+// UpdateCategory applies change to the stored category and saves the result in
+// one transaction; see UpdateApp.
+func (s *Store) UpdateCategory(ctx context.Context, id int64, change func(*Category) error) (Category, error) {
+	tx, e := s.DB.BeginTx(ctx, nil)
+	if e != nil {
+		return Category{}, e
+	}
+	defer tx.Rollback()
+	var stored Category
+	e = tx.QueryRowContext(ctx, "SELECT id,name,sort_order,collapsed FROM categories WHERE id=?", id).Scan(&stored.ID, &stored.Name, &stored.SortOrder, &stored.Collapsed)
+	if errors.Is(e, sql.ErrNoRows) {
+		return Category{}, ErrNotFound
+	}
+	if e != nil {
+		return Category{}, e
+	}
+	c := stored
+	if e = change(&c); e != nil {
+		return c, e
+	}
+	c.ID, c.SortOrder = stored.ID, stored.SortOrder
+	if e = ValidateCategory(&c); e != nil {
+		return c, e
+	}
+	if _, e = tx.ExecContext(ctx, "UPDATE categories SET name=?,collapsed=? WHERE id=?", c.Name, c.Collapsed, c.ID); e != nil {
 		return c, e
 	}
 	return c, tx.Commit()
@@ -470,7 +591,7 @@ func (s *Store) Delete(ctx context.Context, kind string, id int64) error {
 	}
 	defer tx.Rollback()
 	if kind == "categories" {
-		if _, e = tx.ExecContext(ctx, "UPDATE applications SET category_id=1,updated_at=CURRENT_TIMESTAMP WHERE category_id=?", id); e != nil {
+		if e = moveToGeneral(ctx, tx, id); e != nil {
 			return e
 		}
 	}
@@ -486,6 +607,40 @@ func (s *Store) Delete(ctx context.Context, kind string, id int64) error {
 		return ErrNotFound
 	}
 	return tx.Commit()
+}
+
+// moveToGeneral moves the applications of a category that is being deleted to
+// the end of General, keeping their order, instead of mixing them into
+// General's applications by their old positions.
+func moveToGeneral(ctx context.Context, tx *sql.Tx, category int64) error {
+	rows, e := tx.QueryContext(ctx, "SELECT id FROM applications WHERE category_id=? ORDER BY sort_order,id", category)
+	if e != nil {
+		return e
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if e = rows.Scan(&id); e != nil {
+			rows.Close()
+			return e
+		}
+		ids = append(ids, id)
+	}
+	e = rows.Err()
+	rows.Close()
+	if e != nil || len(ids) == 0 {
+		return e
+	}
+	var next int
+	if e = tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(sort_order)+1,0) FROM applications").Scan(&next); e != nil {
+		return e
+	}
+	for i, id := range ids {
+		if _, e = tx.ExecContext(ctx, "UPDATE applications SET category_id=1,sort_order=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", next+i, id); e != nil {
+			return e
+		}
+	}
+	return nil
 }
 func (s *Store) Reorder(ctx context.Context, kind string, ids []int64) error {
 	table := "applications"

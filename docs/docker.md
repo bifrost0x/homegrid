@@ -53,7 +53,10 @@ validates the browser-facing hostname and port, independently of the proxy's
 HTTP connection to the container. Preserve the original Host and Origin headers
 through the proxy. Set `HOMEGRID_TRUSTED_PROXIES` only when you need forwarded
 client IPs for rate limiting, and only to addresses or CIDRs you control; leaving
-it empty ignores forwarded client IPs. When a proxy that is not listed forwards
+it empty ignores forwarded client IPs. HomeGrid combines all
+`X-Forwarded-For` header lines, as HAProxy's `option forwardfor` adds its own
+line, and evaluates the list from the right: the client address is the last
+entry that is not a trusted proxy. When a proxy that is not listed forwards
 requests, **Settings → About** names its address and HomeGrid logs one warning.
 A proxy on the host can use a localhost host-port
 binding; a proxy in another container needs an appropriate shared network or
@@ -143,6 +146,25 @@ Sign in with it and choose your own password under Settings → Account. The
 username stays the same; the command prints it as a reminder. After many failed
 attempts the sign-in limit can still answer "Too many password attempts" for
 up to five minutes; wait or run `docker compose restart` to clear it.
+
+### Memory
+
+HomeGrid itself needs a few tens of MiB. Image uploads are processed one at a
+time, and decoding briefly needs more: about 90 MiB for a 16-megapixel PNG,
+about 140 MiB for a 16-bit PNG or a progressive JPEG with standard colour
+subsampling, and up to about 270 MiB for a progressive JPEG with full-resolution
+colour or in CMYK (measured peak resident memory, Go standard decoders). On a
+host with little memory, keep uploaded backgrounds smaller, or limit the
+container in a Compose override so a spike cannot affect other services:
+
+```yaml
+services:
+  homegrid:
+    mem_limit: 512m
+```
+
+The limit should leave room for the largest upload; with less, the container
+is restarted when an upload exceeds it.
 
 ## Optional source build
 

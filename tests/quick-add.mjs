@@ -63,6 +63,10 @@ try {
     name: "Create your HomeGrid",
     exact: true,
   });
+  if (await setup.isVisible())
+    await page
+      .getByLabel("Confirm password", { exact: true })
+      .fill("HomeGrid-browser-test-2026!");
   await (
     (await setup.isVisible())
       ? setup
@@ -303,7 +307,10 @@ try {
       );
       for (const card of await page.getByTestId("application-card").all()) {
         const box = await card.boundingBox();
-        for (const button of await card.locator(".card-actions button").all()) {
+        // The favorite star is hidden while organizing; it is in the card menu.
+        for (const button of await card
+          .locator(".card-actions button:visible")
+          .all()) {
           const b = await button.boundingBox();
           assert.ok(b.width >= 44 && b.height >= 44, "44px touch target");
           assert.ok(

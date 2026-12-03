@@ -141,14 +141,16 @@ try {
         .getByRole("combobox", { name: "Dashboard width", exact: true })
         .selectOption("full");
       await dialog
-        .getByRole("combobox", { name: "Groups per row", exact: true })
-        .selectOption("3");
+        .getByRole("radiogroup", { name: "Groups per row", exact: true })
+        .getByRole("radio", { name: "Three", exact: true })
+        .check();
       await dialog
         .getByRole("combobox", { name: "Applications per row", exact: true })
         .selectOption("6");
       await dialog
-        .getByRole("combobox", { name: "Application style", exact: true })
-        .selectOption("tiles");
+        .getByRole("radiogroup", { name: "Application style", exact: true })
+        .getByRole("radio", { name: "Tiles", exact: true })
+        .check();
       await scan("Layout settings desktop");
       await dialog
         .getByRole("button", { name: "Save layout", exact: true })

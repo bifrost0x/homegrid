@@ -210,6 +210,23 @@ describe("extended logos", () => {
     ])
       expect(detectService(name, url), name).toBeUndefined();
   });
+  it("keeps the product name when a generic phrase follows it", () => {
+    for (const [name, id] of [
+      ["Jellyfin Media Server", "jellyfin"],
+      ["Emby Media Server", "emby"],
+      ["Pi-hole DNS Server", "pihole"],
+      ["Pi-hole Ad Blocker", "pihole"],
+      ["Grafana Monitoring", "grafana"],
+      ["Guacamole Remote Access", "apacheguacamole"],
+    ])
+      expect(detected(name), name).toBe(id);
+    expect(detected("Grafana Monitoring", "http://grafana.lan:3000")).toBe(
+      "grafana",
+    );
+    // A description alone names no product.
+    expect(detected("Monitoring")).toBeUndefined();
+    expect(detected("Media Server")).toBeUndefined();
+  });
 });
 
 describe("performance", () => {

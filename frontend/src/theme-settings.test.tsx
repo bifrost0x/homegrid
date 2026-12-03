@@ -47,14 +47,24 @@ it("saves layout choices while retaining unsaved appearance edits", async () => 
     screen.getByLabelText("Dashboard width"),
     "full",
   );
-  await userEvent.selectOptions(screen.getByLabelText("Groups per row"), "3");
+  const groups = screen.getByRole("radiogroup", { name: "Groups per row" });
+  expect(
+    within(groups)
+      .getAllByRole("radio")
+      .map((radio) => (radio as HTMLInputElement).value),
+  ).toEqual(["auto", "1", "2", "3"]);
+  expect(within(groups).getAllByRole("radio")[0]).toHaveAccessibleName(
+    "Automatic",
+  );
+  await userEvent.click(within(groups).getByRole("radio", { name: "Three" }));
   await userEvent.selectOptions(
     screen.getByLabelText("Applications per row"),
     "6",
   );
-  await userEvent.selectOptions(
-    screen.getByLabelText("Application style"),
-    "tiles",
+  await userEvent.click(
+    within(
+      screen.getByRole("radiogroup", { name: "Application style" }),
+    ).getByRole("radio", { name: "Tiles" }),
   );
   await userEvent.click(screen.getByRole("button", { name: "Save layout" }));
   expect(save).toHaveBeenCalledWith(

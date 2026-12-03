@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { DndContext, DragOverlay } from "@dnd-kit/core";
 import {
@@ -13,32 +20,33 @@ import {
   LoaderCircle,
   LogOut,
   Plus,
+  Move,
   Search,
-  Settings2,
-  SlidersHorizontal,
+  Settings,
   Sparkles,
   ChevronDown,
   Paintbrush,
   LayoutGrid,
   Archive,
-  KeyRound,
+  UserRound,
   Info,
+  Undo2,
 } from "lucide-react";
 import {
   api,
+  isApplePlatform,
   moveApplication,
   webSearchName,
   webSearchUrl,
-  type Application,
   type Session,
 } from "../lib";
-import { on } from "../events";
+import { emit, on } from "../events";
 import { CommandPalette, ErrorMessage } from "../components";
 import { backgroundImage } from "../themes";
 import { applicationDrop, type ApplicationOrder } from "../sorting";
 import { FirstRun } from "../FirstRun";
 import { Brand } from "../Brand";
-import { AppDragPreview } from "./AppCard";
+import { AppDragPreview, moveCategoryHintId } from "./AppCard";
 import { CardMenu } from "./CardMenu";
 import { CategorySection } from "./CategorySection";
 import { DashboardContext, type DashboardState } from "./context";
@@ -57,25 +65,32 @@ import { useAppearance } from "./useAppearance";
 import { useCommandShortcut } from "./useCommandShortcut";
 import { useDashboardData } from "./useDashboardData";
 import { useOrganizeDrag } from "./useOrganizeDrag";
+import { groupSpan, useGroupTracks } from "./useGroupTracks";
 
 const settingsSections = [
   { tab: "Appearance", label: "Appearance", Icon: Paintbrush },
   { tab: "Layout", label: "Layout", Icon: LayoutGrid },
   { tab: "Backup", label: "Backup and import", Icon: Archive },
-  { tab: "Account", label: "Password", Icon: KeyRound },
+  { tab: "Account", label: "Account", Icon: UserRound },
   { tab: "About", label: "About HomeGrid", Icon: Info },
 ] as const;
 
-function count(n: number, singular: string, plural: string) {
-  return n + " " + (n === 1 ? singular : plural);
+/** A confirmation, optionally offering to undo the change it confirms. */
+interface Toast {
+  id: number;
+  message?: string;
+  /** Undo token of a change made in this tab. */
+  undo?: string;
+  /** When the toast appeared, to tell a stale undo list from a fresh one. */
+  since: number;
 }
-function summary(apps: Application[]) {
-  const categories = new Set(apps.map((app) => app.category_id)).size;
-  return (
-    count(apps.length, "application", "applications") +
-    " in " +
-    count(categories, "category", "categories")
-  );
+/** Focus to restore once an action's refreshed data has rendered. */
+interface PendingFocus {
+  element: HTMLElement | null;
+  /** Element ids to try when the element itself was re-created. */
+  ids: string[];
+  dataVersion: string;
+  until: number;
 }
 
 export function Dashboard({ session }: { session: Session }) {
@@ -83,40 +98,61 @@ export function Dashboard({ session }: { session: Session }) {
   const data = useDashboardData();
   const { apps, categories, settings, loading, refresh } = data;
   const [dialog, setDialog] = useState<DialogState>(null),
-    [moveFocus, setMoveFocus] = useState<{
-      id: number;
-      categoryId: number;
-    } | null>(null),
     [organizing, setOrganizing] = useState(false),
-    [notice, setNotice] = useState(""),
-    [dismissedUndo, setDismissedUndo] = useState(""),
-    [palette, setPalette] = useState(false),
+    [toast, setToast] = useState<Toast | null>(null),
+    // null while closed, otherwise the text that opened it.
+    [palette, setPalette] = useState<string | null>(null),
     [error, setError] = useState<unknown>(),
     [busy, setBusy] = useState(false),
     [reviewLogos, setReviewLogos] = useState(false),
     [dismissedLogos, setDismissedLogos] = useState(readDismissed);
-  useAppearance(settings);
-  useCommandShortcut(useCallback(() => setPalette((open) => !open), []));
+  const toastCount = useRef(0),
+    lastUndo = useRef<string | undefined>(undefined),
+    pendingFocus = useRef<PendingFocus | null>(null);
+  const showToast = useCallback(
+    (next: Omit<Toast, "id" | "since">) =>
+      setToast({ ...next, id: ++toastCount.current, since: Date.now() }),
+    [],
+  );
+  useAppearance(settings, data.settingsLoaded);
+  useCommandShortcut({
+    open: palette !== null,
+    blocked: dialog !== null || reviewLogos,
+    onToggle: () => setPalette((open) => (open === null ? "" : null)),
+    onType: (text) => setPalette(text),
+  });
   useEffect(() => {
     const unsubscribe = [
-      on(
-        "homegrid:undo-available",
-        () => void client.invalidateQueries({ queryKey: ["undo"] }),
-      ),
+      // Only changes made in this tab offer an undo in the toast. Older
+      // records, also from other devices, stay in the account menu.
+      on("homegrid:undo-available", (token) => {
+        lastUndo.current = token;
+        showToast({ undo: token });
+        void client.invalidateQueries({ queryKey: ["undo"] });
+      }),
       on("homegrid:configure-example", (app) =>
         setDialog({ kind: "app", app }),
       ),
     ];
     return () => unsubscribe.forEach((off) => off());
-  }, [client]);
-  useEffect(() => {
-    if (!moveFocus || busy) return;
-    const target =
-      document.getElementById("move-category-" + moveFocus.id) ??
-      document.getElementById("category-toggle-" + moveFocus.categoryId);
+  }, [client, showToast]);
+  // Reordering moves the focused card or group in the DOM, which drops
+  // focus. Put it back once the refreshed order has rendered.
+  useLayoutEffect(() => {
+    const pending = pendingFocus.current;
+    if (!pending || busy || !pending.until) return;
+    const expired = Date.now() > pending.until;
+    if (!expired && pending.dataVersion === data.dataVersion) return;
+    pendingFocus.current = null;
+    const active = document.activeElement;
+    if (expired || (active && active !== document.body)) return;
+    const target = pending.element?.isConnected
+      ? pending.element
+      : pending.ids
+          .map((id) => document.getElementById(id))
+          .find((element) => element);
     target?.focus();
-    setMoveFocus(null);
-  }, [moveFocus, busy]);
+  });
 
   const logoSuggestions = useLogoSuggestions(apps);
   const logoKey = suggestionKey(logoSuggestions);
@@ -124,26 +160,57 @@ export function Dashboard({ session }: { session: Session }) {
     !organizing &&
     logoSuggestions.some((s) => s.recommended) &&
     logoKey !== dismissedLogos;
-  const availableUndo =
-    data.latestUndo &&
-    data.latestUndo.token !== dismissedUndo &&
-    Date.parse(data.latestUndo.expires_at) > Date.now()
+  const latestUndo =
+    data.latestUndo && Date.parse(data.latestUndo.expires_at) > Date.now()
       ? data.latestUndo
       : undefined;
+  const toastUndo = toast?.undo
+    ? data.undoRecords.find((record) => record.token === toast.undo)
+    : undefined;
+  // An undo-only toast waits for its label from the refreshed undo list.
+  const toastMessage =
+    toast?.message ??
+    toastUndo?.label ??
+    (toast?.undo && data.undoSettledAt > toast.since ? "Change saved." : "");
 
-  async function action(fn: () => Promise<unknown>, message?: string) {
+  async function action(
+    fn: () => Promise<unknown>,
+    message?: string,
+    focusIds: string[] = [],
+  ) {
+    const active = document.activeElement;
+    const focus: PendingFocus = {
+      element:
+        active instanceof HTMLElement && active !== document.body
+          ? active
+          : null,
+      ids: focusIds,
+      dataVersion: data.dataVersion,
+      until: 0,
+    };
+    pendingFocus.current = focus;
+    const undoBefore = lastUndo.current;
     setBusy(true);
     setError(undefined);
     try {
       await fn();
       await refresh();
-      if (message) setNotice(message);
+      if (message)
+        showToast({
+          message,
+          undo: lastUndo.current !== undoBefore ? lastUndo.current : undefined,
+        });
     } catch (e) {
       setError(e);
       void data.refreshUndo();
     } finally {
+      focus.until = Date.now() + 2000;
       setBusy(false);
     }
+  }
+  function undo(token: string) {
+    setToast(null);
+    void action(() => api("/undo", "POST", { token }), "Change undone.");
   }
   const reorder = (kind: "apps" | "categories", ids: number[]) =>
     action(() => api("/" + kind + "/reorder", "PUT", { ids }));
@@ -159,10 +226,15 @@ export function Dashboard({ session }: { session: Session }) {
     void action(
       () => api("/apps/reorder", "PUT", order),
       target ? "Application moved to " + target.name + "." : undefined,
-    ).then(() => {
-      if (restoreFocus && order.move)
-        setMoveFocus({ id: order.move.id, categoryId: order.move.category_id });
-    });
+      // The card is re-created in its new group; a collapsed group shows
+      // only its heading.
+      restoreFocus && order.move
+        ? [
+            "move-category-" + order.move.id,
+            "category-toggle-" + order.move.category_id,
+          ]
+        : [],
+    );
   }
   const drag = useOrganizeDrag({
     apps,
@@ -182,13 +254,11 @@ export function Dashboard({ session }: { session: Session }) {
       edit: (app) => setDialog({ kind: "app", app }),
       duplicate: (app) => setDialog({ kind: "app", duplicate: app }),
       remove: (app) => setDialog({ kind: "delete-app", app }),
+      // One-field changes send only that field, so an edit made elsewhere
+      // since this tab loaded the application is kept.
       toggleFavorite: (app) =>
         void action(
-          () =>
-            api("/apps/" + app.id, "PATCH", {
-              ...app,
-              favorite: !app.favorite,
-            }),
+          () => api("/apps/" + app.id, "PATCH", { favorite: !app.favorite }),
           app.favorite ? "Removed from favorites." : "Added to favorites.",
         ),
       move: (app, offset) =>
@@ -203,7 +273,6 @@ export function Dashboard({ session }: { session: Session }) {
       toggle: (category) =>
         void action(() =>
           api("/categories/" + category.id, "PATCH", {
-            ...category,
             collapsed: !category.collapsed,
           }),
         ),
@@ -227,6 +296,15 @@ export function Dashboard({ session }: { session: Session }) {
     },
   };
 
+  const groupTracks = useGroupTracks(
+    settings.group_columns === "auto" && !loading && apps.length > 0,
+    [
+      settings.card_style,
+      settings.density,
+      settings.content_width,
+      organizing,
+    ].join(" "),
+  );
   const queryError = data.error;
   const empty = !loading && !apps.length;
   const visibleCategories = categories.filter(
@@ -235,6 +313,8 @@ export function Dashboard({ session }: { session: Session }) {
   );
   const wallpaper = backgroundImage(settings);
   const searchEngine = webSearchName(settings);
+  const autoGroups = settings.group_columns === "auto";
+  const shortcut = isApplePlatform() ? "⌘ K" : "Ctrl K";
   return (
     <div
       className={
@@ -258,7 +338,19 @@ export function Dashboard({ session }: { session: Session }) {
         />
       )}
       <header className="topbar">
-        <Brand />
+        <div className="topbar-title">
+          <Brand markOnly={!empty} />
+          {/* The welcome screen brings its own heading. */}
+          {!empty &&
+            (data.settingsLoaded ? (
+              <h1>{settings.title}</h1>
+            ) : (
+              // Built-in defaults are no stand-in for a title still loading.
+              <h1 className="title-pending">
+                <span className="visually-hidden">HomeGrid</span>
+              </h1>
+            ))}
+        </div>
         <nav aria-label="Main navigation">
           <button
             className="icon-button"
@@ -266,7 +358,7 @@ export function Dashboard({ session }: { session: Session }) {
             title="Settings"
             onClick={() => setDialog({ kind: "settings" })}
           >
-            <Settings2 size={20} />
+            <Settings size={19} />
           </button>
           <CardMenu
             label="Account"
@@ -308,12 +400,27 @@ export function Dashboard({ session }: { session: Session }) {
                     },
                   ]
                 : []),
+              // The latest change on any device stays undoable here after
+              // its toast is gone, named so nobody undoes the wrong thing.
+              ...(latestUndo
+                ? [
+                    {
+                      label: "Undo: " + latestUndo.label,
+                      icon: <Undo2 size={15} />,
+                      separated: true,
+                      onSelect: () => {
+                        if (!busy) undo(latestUndo.token);
+                      },
+                    },
+                  ]
+                : []),
               {
                 label: "Sign out",
                 icon: <LogOut size={15} />,
                 separated: true,
                 onSelect: () =>
                   void action(async () => {
+                    emit("homegrid:signing-out");
                     await api("/auth/logout", "POST");
                     await client.invalidateQueries({ queryKey: ["session"] });
                   }),
@@ -324,24 +431,28 @@ export function Dashboard({ session }: { session: Session }) {
       </header>
       <main className="main-content">
         <div
-          className={"page-heading" + (organizing ? " organizing" : "")}
+          className={"toolbar" + (organizing ? " organizing" : "")}
           hidden={empty}
         >
-          <div>
-            <h1>{settings.title}</h1>
-            {!loading && <p>{summary(apps)}</p>}
-          </div>
-          <div className="heading-actions">
+          <button className="dashboard-search" onClick={() => setPalette("")}>
+            <Search size={18} />
+            <span>
+              {searchEngine
+                ? `Find an application or browse the web via ${searchEngine}…`
+                : "Find an application…"}
+            </span>
+            <kbd>{shortcut}</kbd>
+          </button>
+          <div className="toolbar-actions">
             <button
-              className={"button secondary " + (organizing ? "selected" : "")}
+              className={
+                "button secondary organize-toggle " +
+                (organizing ? "selected" : "")
+              }
               aria-pressed={organizing}
               onClick={() => setOrganizing((v) => !v)}
             >
-              {organizing ? (
-                <Check size={17} />
-              ) : (
-                <SlidersHorizontal size={17} />
-              )}{" "}
+              {organizing ? <Check size={17} /> : <Move size={17} />}{" "}
               <span className="button-label">
                 {organizing ? "Done organizing" : "Organize"}
               </span>
@@ -364,41 +475,24 @@ export function Dashboard({ session }: { session: Session }) {
                 New category
               </button>
             )}
+            <button
+              className="button primary add-application"
+              onClick={() => setDialog({ kind: "app" })}
+            >
+              <Plus size={18} />
+              <span className="button-label">Add application</span>
+            </button>
           </div>
-        </div>
-        <div className="toolbar" hidden={empty}>
-          <button className="dashboard-search" onClick={() => setPalette(true)}>
-            <Search size={19} />
-            <span>
-              {searchEngine
-                ? `Find an application or browse the web via ${searchEngine}…`
-                : "Find an application…"}
-            </span>
-            <kbd>Ctrl K</kbd>
-          </button>
-          <button
-            className="button primary"
-            onClick={() => setDialog({ kind: "app" })}
-          >
-            <Plus size={19} />
-            <span className="button-label">Add application</span>
-          </button>
         </div>
         <ErrorMessage error={error ?? queryError} />
         <Feedback
-          notice={notice}
-          undo={availableUndo}
+          id={toast?.id ?? 0}
+          message={toastMessage}
+          canUndo={!!toast?.undo}
           busy={busy}
-          onUndo={(undo) =>
-            void action(async () => {
-              await api("/undo", "POST", { token: undo.token });
-              setNotice("Change undone.");
-            }, "Change undone.")
-          }
-          onDismiss={() => {
-            setNotice("");
-            if (availableUndo) setDismissedUndo(availableUndo.token);
-          }}
+          paused={dialog !== null || palette !== null || reviewLogos}
+          onUndo={() => toast?.undo && undo(toast.undo)}
+          onDismiss={() => setToast(null)}
         />
         {showLogoBanner && (
           <LogoSuggestionBanner
@@ -422,11 +516,16 @@ export function Dashboard({ session }: { session: Session }) {
           />
         )}
         {organizing && (
-          <div className="organize-guidance">
+          <div className="organize-guidance" id={moveCategoryHintId}>
             <GripVertical size={16} />
             <span>
               Drag to arrange. Use the arrows to reorder, or choose a category
               to move an application.
+              <span className="visually-hidden">
+                {" "}
+                With the keyboard, press Enter to move it to the chosen
+                category.
+              </span>
             </span>
           </div>
         )}
@@ -442,17 +541,45 @@ export function Dashboard({ session }: { session: Session }) {
                 items={categories.map((c) => "category-" + c.id)}
                 strategy={rectSortingStrategy}
               >
-                <div className="category-list">
-                  {visibleCategories.map((category, index) => (
-                    <CategorySection
-                      key={category.id}
-                      category={category}
-                      apps={apps.filter((a) => a.category_id === category.id)}
-                      first={index === 0}
-                      last={index === visibleCategories.length - 1}
-                      showEmptyAction={apps.length > 0}
-                    />
-                  ))}
+                <div
+                  className="category-list"
+                  ref={groupTracks.ref}
+                  style={
+                    groupTracks.tracks
+                      ? ({
+                          "--tracks": groupTracks.tracks,
+                        } as CSSProperties)
+                      : undefined
+                  }
+                >
+                  {visibleCategories.map((category, index) => {
+                    const members = apps.filter(
+                      (a) => a.category_id === category.id,
+                    );
+                    return (
+                      <CategorySection
+                        key={category.id}
+                        category={category}
+                        apps={members}
+                        first={index === 0}
+                        last={index === visibleCategories.length - 1}
+                        showEmptyAction={apps.length > 0}
+                        span={
+                          autoGroups
+                            ? groupSpan(
+                                // A list stacks its applications in one column.
+                                settings.card_style === "list"
+                                  ? Math.min(members.length, 1)
+                                  : members.length,
+                                groupTracks,
+                                settings.columns,
+                                category.collapsed,
+                              )
+                            : undefined
+                        }
+                      />
+                    );
+                  })}
                 </div>
               </SortableContext>
               <DragOverlay dropAnimation={null}>
@@ -464,6 +591,7 @@ export function Dashboard({ session }: { session: Session }) {
         {!loading && !queryError && !apps.length && (
           <FirstRun
             onAdd={() => setDialog({ kind: "app" })}
+            onImport={() => setDialog({ kind: "settings", tab: "Backup" })}
             busy={busy}
             onExamples={() =>
               void action(
@@ -479,11 +607,12 @@ export function Dashboard({ session }: { session: Session }) {
           />
         )}
       </main>
-      {palette && (
+      {palette !== null && (
         <CommandPalette
           apps={apps}
           categories={categories}
-          onClose={() => setPalette(false)}
+          initialQuery={palette}
+          onClose={() => setPalette(null)}
           webSearch={(query) => webSearchUrl(settings, query)}
           webSearchName={searchEngine}
         />
@@ -495,11 +624,12 @@ export function Dashboard({ session }: { session: Session }) {
           onApplied={async (count) => {
             await refresh();
             if (count)
-              setNotice(
-                count === 1
-                  ? "Logo updated for 1 application."
-                  : `Logos updated for ${count} applications.`,
-              );
+              showToast({
+                message:
+                  count === 1
+                    ? "Logo updated for 1 application."
+                    : `Logos updated for ${count} applications.`,
+              });
           }}
         />
       )}
@@ -509,6 +639,9 @@ export function Dashboard({ session }: { session: Session }) {
         apps={apps}
         categories={categories}
         settings={settings}
+        settingsLoaded={data.settingsLoaded}
+        settingsError={data.settingsError}
+        onRetrySettings={data.retrySettings}
         busy={busy}
         setBusy={setBusy}
         refresh={refresh}

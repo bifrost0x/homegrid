@@ -10,6 +10,38 @@
   changes and imports with the client address, for tools such as fail2ban.
 - The sign-in limit groups IPv6 clients by /64 network, resets after a
   successful sign-in, and can no longer be filled up to refuse new clients.
+- New installations place small groups side by side automatically, so a
+  typical dashboard fits on one screen; existing dashboards keep their layout
+  and can switch to **Automatic** under Layout. The header is more compact and
+  carries the dashboard title.
+- On phones, tiles form a home-screen icon grid and cards use two columns.
+- Quick search opens with Ctrl+K, Cmd+K, `/` or simply by typing, finds
+  services by address and port as well, stays in place while results change,
+  and opens in a new tab with Ctrl+Enter or Cmd+Enter.
+- Adding an application by pasting its address and pressing Enter works; form
+  errors appear next to the field. Enter in a search field no longer submits
+  the form, and closing a filled form asks first.
+- The undo toast only offers changes made in this tab and fades after a few
+  seconds; notices no longer stay on screen.
+- The welcome screen offers importing an existing Homepage, Homer, Dashy or
+  HomeGrid configuration. Setup asks to confirm the password.
+- A consistent type scale with a 12 px minimum, a stronger offline status dot
+  that no longer disappears on long names, dark sign-in screens, a browser
+  theme color that follows the theme and no flash of the default title.
+- Keyboard and screen reader fixes: focus returns to the triggering control
+  after dialogs and menus, drag announcements name applications and
+  categories, quick search announces its results, and touch tablets get 44 px
+  controls.
+- Security: forwarded addresses can no longer be spoofed behind proxies that
+  append their own header line, stalled sign-in requests no longer block
+  sign-in, icon discovery stays on the host that was entered, and uploads need
+  much less memory.
+- Fixes: one-field changes such as favorites no longer overwrite newer edits,
+  moved applications land at the end of their new category, LAN hostnames with
+  underscores are accepted, import errors name the entry, and status results
+  refresh with every poll.
+- Backups that use the new **Automatic** group layout cannot be imported into
+  0.1.0.
 
 - The import preview says "1 entry" instead of "1 entries" when one entry is
   skipped.

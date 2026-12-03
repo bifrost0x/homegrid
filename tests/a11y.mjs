@@ -90,6 +90,10 @@ try {
       .click();
     await scan(`Configured service ${theme}`);
     await page.getByRole("button", { name: "Close dialog" }).click();
+    await scan(`Discard confirmation ${theme}`);
+    await page
+      .getByRole("button", { name: "Discard changes", exact: true })
+      .click();
     const sample = (await api("/apps"))[0];
     assert.ok(
       sample,

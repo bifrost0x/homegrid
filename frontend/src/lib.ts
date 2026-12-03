@@ -34,7 +34,7 @@ export interface Settings {
   background_strength: "subtle" | "balanced" | "vivid";
   content_width: "focused" | "standard" | "wide" | "full";
   columns: "auto" | "2" | "3" | "4" | "5" | "6";
-  group_columns: "1" | "2" | "3";
+  group_columns: "auto" | "1" | "2" | "3";
   card_style: "cards" | "tiles" | "list";
   status_checks: boolean;
   web_search: WebSearchEngine | "";
@@ -129,7 +129,7 @@ export const defaults: Settings = {
   background_strength: "subtle",
   content_width: "standard",
   columns: "auto",
-  group_columns: "1",
+  group_columns: "auto",
   card_style: "cards",
   status_checks: false,
   web_search: "",
@@ -179,10 +179,22 @@ export async function api<T>(
     }
     throw new Error(message);
   }
-  if (response.headers.get("X-HomeGrid-Undo")) emit("homegrid:undo-available");
+  const undo = response.headers.get("X-HomeGrid-Undo");
+  if (undo) emit("homegrid:undo-available", undo);
   return response.status === 204
     ? (undefined as T)
     : (response.json() as Promise<T>);
+}
+/** Host, port and path of a link, the parts people remember ("pve", ":8006"). */
+function searchableAddress(url: string) {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.host + parsed.pathname.replace(/\/$/, "")
+    ).toLocaleLowerCase();
+  } catch {
+    return "";
+  }
 }
 export function filterApps(
   apps: Application[],
@@ -194,16 +206,20 @@ export function filterApps(
   return apps
     .map((app, index) => {
       const name = app.name.toLocaleLowerCase();
+      const address = searchableAddress(app.url);
       const text = [
         name,
         app.description,
         categoryNames.get(app.category_id) ?? "",
+        address,
       ]
         .join(" ")
         .toLocaleLowerCase();
       const matches = words.every((word) => text.includes(word));
+      // Name matches lead, address matches follow, favorites break ties.
       const rank =
         words.filter((word) => name.includes(word)).length * 100 +
+        words.filter((word) => address.includes(word)).length * 20 +
         (app.favorite ? 10 : 0);
       return { app, index, matches, rank };
     })
@@ -277,12 +293,51 @@ export function moveApplication(
   [ids[from], ids[to]] = [ids[to], ids[from]];
   return ids;
 }
-export function launch(app: Application) {
+/**
+ * Adds http:// to an address typed without a scheme ("nas.home.arpa:5000"),
+ * the same way service recognition reads it. Anything that would not become
+ * a plain HTTP address without credentials is returned unchanged, so
+ * validation reports the original problem.
+ */
+export function normalizeUrl(value: string): string {
+  const text = value.trim();
+  // "name:" followed by anything but a port number is a scheme.
+  if (!text || /^[a-z][a-z\d+.-]*:(?!\d+(?:[/?#]|$))/i.test(text)) return text;
+  try {
+    const url = new URL("http://" + text);
+    return url.hostname && !url.username && !url.password
+      ? "http://" + text
+      : text;
+  } catch {
+    return text;
+  }
+}
+export const utf8Length = (value: string) =>
+  new TextEncoder().encode(value).length;
+// The server limits names and descriptions in bytes, not characters.
+export const multibyteHint =
+  "accented letters, other scripts and emoji take two to four bytes each.";
+export const categoryNameError = (name: string) =>
+  utf8Length(name) > 80
+    ? "This category name is too long. Use at most 80 bytes; " + multibyteHint
+    : undefined;
+/** Whether keyboard hints should name Cmd instead of Ctrl. */
+export function isApplePlatform() {
+  const nav = navigator as Navigator & {
+    userAgentData?: { platform?: string };
+  };
+  return /mac|iphone|ipad|ipod/i.test(
+    nav.userAgentData?.platform || nav.platform || nav.userAgent,
+  );
+}
+/** The modifier prefix for shortcut hints: "⌘" or "Ctrl+". */
+export const modifierLabel = () => (isApplePlatform() ? "⌘" : "Ctrl+");
+export function launch(app: Application, newTab = false) {
   if (isExampleApp(app)) {
     emit("homegrid:configure-example", app);
     return;
   }
-  if (app.open_in_new_tab)
+  if (app.open_in_new_tab || newTab)
     window.open(app.url, "_blank", "noopener,noreferrer");
   else window.location.assign(app.url);
 }

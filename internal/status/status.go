@@ -2,8 +2,8 @@
 //
 // Checks only run when the administrator enables them, only target URLs the
 // administrator entered, and only report up, down or unknown. A check sends
-// one HEAD request without cookies or credentials, never follows redirects
-// and never reads a response body.
+// one HEAD request to the URL without its query string, without cookies or
+// credentials, never follows redirects and never reads a response body.
 package status
 
 import (
@@ -35,7 +35,12 @@ const (
 
 const (
 	// TTL is how long a result is reused before the URL is checked again.
-	TTL          = time.Minute
+	TTL = time.Minute
+	// expiryGrace lets a sweep include results that expire within this time;
+	// their check waits for the expiry. Dashboards poll once a minute, so
+	// without it a result dispatched a moment later in the previous sweep is
+	// reused and refreshed only every other minute.
+	expiryGrace  = 2 * time.Second
 	checkTimeout = 4 * time.Second
 	// sweepTimeout stays well below the server's write timeout.
 	sweepTimeout = 10 * time.Second
@@ -58,6 +63,9 @@ type Checker struct {
 	now    func() time.Time
 	// deadline bounds one sweep; tests shorten it.
 	deadline time.Duration
+	// sleep waits for d or until ctx ends and reports whether d passed; tests
+	// replace it to advance their clock.
+	sleep func(ctx context.Context, d time.Duration) bool
 	// sweep allows one sweep at a time; concurrent callers get cached results.
 	sweep sync.Mutex
 	mu    sync.Mutex
@@ -99,15 +107,16 @@ func New(policy AddressPolicy) *Checker {
 		},
 		now:      time.Now,
 		deadline: sweepTimeout,
+		sleep:    sleep,
 		cache:    map[string]entry{},
 	}
 }
 
-// Check returns the state of every URL. Results younger than TTL are reused;
-// the remaining URLs are checked with bounded concurrency within one sweep
-// deadline, oldest results first. While another sweep runs, Check returns the
-// cached results without waiting. Cached results for URLs not in urls are
-// dropped.
+// Check returns the state of every URL. Results younger than TTL are reused,
+// so a URL is checked at most once per TTL; the remaining URLs are checked
+// with bounded concurrency within one sweep deadline, oldest results first.
+// While another sweep runs, Check returns the cached results without waiting.
+// Cached results for URLs not in urls are dropped.
 func (c *Checker) Check(ctx context.Context, urls []string) map[string]State {
 	if !c.sweep.TryLock() {
 		return c.cached(urls)
@@ -115,15 +124,21 @@ func (c *Checker) Check(ctx context.Context, urls []string) map[string]State {
 	defer c.sweep.Unlock()
 	now := c.now()
 	wanted := map[string]bool{}
-	var stale []string
+	type due struct {
+		url string
+		at  time.Time
+	}
+	var stale []due
 	c.mu.Lock()
 	for _, u := range urls {
 		if wanted[u] {
 			continue
 		}
 		wanted[u] = true
-		if e, ok := c.cache[u]; !ok || now.Sub(e.at) >= TTL {
-			stale = append(stale, u)
+		if e, ok := c.cache[u]; !ok {
+			stale = append(stale, due{url: u})
+		} else if now.Sub(e.at) >= TTL-expiryGrace {
+			stale = append(stale, due{url: u, at: e.at.Add(TTL)})
 		}
 	}
 	for u := range c.cache {
@@ -133,7 +148,7 @@ func (c *Checker) Check(ctx context.Context, urls []string) map[string]State {
 	}
 	// Never-checked URLs first, then the oldest results, so a sweep cut off
 	// by its deadline still makes progress through a long list.
-	sort.SliceStable(stale, func(i, j int) bool { return c.cache[stale[i]].at.Before(c.cache[stale[j]].at) })
+	sort.SliceStable(stale, func(i, j int) bool { return stale[i].at.Before(stale[j].at) })
 	c.mu.Unlock()
 
 	if len(stale) > 0 {
@@ -141,7 +156,7 @@ func (c *Checker) Check(ctx context.Context, urls []string) map[string]State {
 		sweepCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.deadline)
 		slots := make(chan struct{}, concurrency)
 		var wg sync.WaitGroup
-		for _, u := range stale {
+		for _, d := range stale {
 			select {
 			case slots <- struct{}{}:
 			case <-sweepCtx.Done():
@@ -150,9 +165,15 @@ func (c *Checker) Check(ctx context.Context, urls []string) map[string]State {
 				break
 			}
 			wg.Add(1)
-			go func(u string) {
+			go func(u string, due time.Time) {
 				defer wg.Done()
 				defer func() { <-slots }()
+				if !c.sleep(sweepCtx, due.Sub(c.now())) {
+					return
+				}
+				// Stamped at dispatch: the time the probe takes must not
+				// shorten the next interval.
+				started := c.now()
 				state := c.probe(sweepCtx, u)
 				// A check cut off by the sweep deadline proves nothing; caching
 				// it as unknown keeps the next request from sweeping it again.
@@ -160,9 +181,9 @@ func (c *Checker) Check(ctx context.Context, urls []string) map[string]State {
 					state = Unknown
 				}
 				c.mu.Lock()
-				c.cache[u] = entry{state: state, at: c.now()}
+				c.cache[u] = entry{state: state, at: started}
 				c.mu.Unlock()
-			}(u)
+			}(d.url, d.at)
 		}
 		wg.Wait()
 		cancel()
@@ -191,7 +212,9 @@ func (c *Checker) probe(ctx context.Context, raw string) State {
 	if e != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
 		return Unknown
 	}
-	u.Fragment = ""
+	// The query string can carry tokens or select an action; the answer of
+	// the path is enough to tell whether the service responds.
+	u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = "", false, "", ""
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	req, e := http.NewRequestWithContext(ctx, http.MethodHead, u.String(), nil)
@@ -233,4 +256,18 @@ func untrustedCertificate(e error) bool {
 	var op *net.OpError
 	remoteAlert := errors.As(e, &op) && op.Op == "remote error"
 	return errors.As(e, &verification) || errors.As(e, &unknown) || errors.As(e, &hostname) || errors.As(e, &invalid) || errors.As(e, &alert) || remoteAlert
+}
+
+func sleep(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return true
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }

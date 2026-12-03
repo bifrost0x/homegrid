@@ -121,21 +121,31 @@ try {
       name: "Create your HomeGrid",
       exact: true,
     });
-    if (await setup.isVisible()) await setup.click();
-    else
+    if (await setup.isVisible()) {
+      await page
+        .getByLabel("Confirm password", { exact: true })
+        .fill("HomeGrid-browser-test-2026!");
+      await setup.click();
+    } else
       await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(page.locator(".dashboard")).toBeVisible();
     for (const app of await api("/apps"))
       await api(`/apps/${app.id}`, "DELETE");
     await page.reload();
     await check(
-      "first-run welcome has exactly two clear paths on desktop and mobile",
+      "first-run welcome offers add, import and examples on desktop and mobile",
       async () => {
         const welcome = page.getByRole("region", {
           name: "Welcome to HomeGrid",
         });
         await expect(welcome).toBeVisible();
-        await expect(welcome.getByRole("button")).toHaveCount(2);
+        await expect(welcome.getByRole("button")).toHaveCount(3);
+        await expect(
+          welcome.getByRole("button", {
+            name: "Import a configuration",
+            exact: true,
+          }),
+        ).toBeVisible();
         await expect(page.locator(".toolbar")).toBeHidden();
         await scan("Welcome desktop");
         await screenshot("quality-welcome-desktop");
@@ -309,8 +319,9 @@ try {
           .getByRole("combobox", { name: "Dashboard width", exact: true })
           .selectOption("wide");
         await dialog
-          .getByRole("combobox", { name: "Groups per row", exact: true })
-          .selectOption("2");
+          .getByRole("radiogroup", { name: "Groups per row", exact: true })
+          .getByRole("radio", { name: "Two", exact: true })
+          .check();
         await dialog
           .getByRole("button", { name: "Save layout", exact: true })
           .click();
@@ -336,10 +347,19 @@ try {
           .getByRole("button", { name: "Delete application", exact: true })
           .click();
         await expect(page.getByRole("dialog")).not.toBeVisible();
-        await page.reload();
         await expect(
           page.getByRole("button", { name: "Undo", exact: true }),
         ).toBeVisible();
+        await page.reload();
+        await page.getByRole("button", { name: /^Account menu for / }).click();
+        await expect(
+          page.getByRole("menuitem", { name: /^Undo: / }),
+        ).toBeVisible();
+        await page.keyboard.press("Escape");
+        // A fresh page never offers an earlier change in the toast.
+        await expect(
+          page.getByRole("button", { name: "Undo", exact: true }),
+        ).toHaveCount(0);
         state.token = (await api("/undo"))[0].token;
         state.browser = await context.storageState();
         await writeFile(
@@ -353,11 +373,9 @@ try {
     await check(
       "deletion undo survives container recreation and restores exact application identity",
       async () => {
-        await expect(
-          page.getByRole("button", { name: "Undo", exact: true }),
-        ).toBeVisible();
         assert.equal((await api("/undo"))[0].token, state.token);
-        await page.getByRole("button", { name: "Undo", exact: true }).click();
+        await page.getByRole("button", { name: /^Account menu for / }).click();
+        await page.getByRole("menuitem", { name: /^Undo: / }).click();
         await expect.poll(() => api("/apps")).toEqual(state.apps);
         await page.reload();
         assert.deepEqual(await api("/apps"), state.apps);

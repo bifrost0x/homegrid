@@ -220,7 +220,7 @@ func TestAllDesignsAndLayoutOptionsAccepted(t *testing.T) {
 			"gradient-dawn", "gradient-meadow", "gradient-tide", "gradient-sand", "gradient-blossom", "gradient-mist",
 			"gradient-dusk", "gradient-nebula", "gradient-boreal", "gradient-ember", "gradient-deepsea", "gradient-carbon"},
 		"accent": {"sage", "blue", "amber", "rose", "violet", "cyan"}, "custom_accent": {"", "#000000", "#FFFFFF"},
-		"background_strength": {"subtle", "balanced", "vivid"}, "content_width": {"focused", "standard", "wide", "full"}, "columns": {"auto", "2", "3", "4", "5", "6"}, "group_columns": {"1", "2", "3"}, "card_style": {"cards", "tiles", "list"},
+		"background_strength": {"subtle", "balanced", "vivid"}, "content_width": {"focused", "standard", "wide", "full"}, "columns": {"auto", "2", "3", "4", "5", "6"}, "group_columns": {"auto", "1", "2", "3"}, "card_style": {"cards", "tiles", "list"},
 	} {
 		for _, value := range values {
 			if e := ValidateSettings(settingsFixture(t, map[string]string{field: value})); e != nil {

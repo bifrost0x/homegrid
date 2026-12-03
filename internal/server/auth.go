@@ -110,7 +110,10 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "validation", "Use a password with at least 12 characters")
 		return
 	}
-	hash, e := auth.Hash(password)
+	var hash string
+	if !s.passwordWork(w, r, func() { hash, e = auth.Hash(password) }) {
+		return
+	}
 	if e != nil {
 		s.result(w, 0, nil, e)
 		return
@@ -141,7 +144,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if hash == "" {
 		hash = dummyHash
 	}
-	valid := auth.Verify(hash, password)
+	var valid bool
+	if !s.passwordWork(w, r, func() { valid = auth.Verify(hash, password) }) {
+		return
+	}
 	if !valid || username != stored {
 		// The entered username is not logged: a password typed into the
 		// wrong field would otherwise end up in the log.
@@ -208,12 +214,20 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		s.result(w, 0, nil, e)
 		return
 	}
-	if !auth.Verify(currentHash, body.CurrentPassword) {
+	var valid bool
+	var newHash string
+	if !s.passwordWork(w, r, func() {
+		if valid = auth.Verify(currentHash, body.CurrentPassword); valid {
+			newHash, e = auth.Hash(body.NewPassword)
+		}
+	}) {
+		return
+	}
+	if !valid {
 		s.cfg.Logger.Warn("password change failed", "event", "auth.password_change_failed", "client", s.clientIP(r))
 		fail(w, 400, "validation", "Current password is incorrect")
 		return
 	}
-	newHash, e := auth.Hash(body.NewPassword)
 	if e != nil {
 		s.result(w, 0, nil, e)
 		return

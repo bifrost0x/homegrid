@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -209,5 +210,81 @@ func TestTLSAlertsCountAsAnswer(t *testing.T) {
 	}
 	if !untrustedCertificate(&net.OpError{Op: "remote error", Err: errors.New("tls: handshake failure")}) {
 		t.Fatal("remote TLS alert not treated as an answer")
+	}
+}
+
+func TestQueryStringIsNotSent(t *testing.T) {
+	var got atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got.Store(r.URL.RequestURI()) }))
+	defer server.Close()
+	u := server.URL + "/userRpm/SysRebootRpm.htm?Reboot=Reboot#top"
+	if state := New(allowAll).Check(context.Background(), []string{u})[u]; state != Up {
+		t.Fatal(state)
+	}
+	if got.Load() != "/userRpm/SysRebootRpm.htm" {
+		t.Fatal("probe sent", got.Load())
+	}
+}
+
+// fakeClock is shared by the checker, its sleep and the test server.
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+func TestMinutePollsRefreshEveryTimeAndNeverWithinTTL(t *testing.T) {
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	var mu sync.Mutex
+	var probes []time.Time
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		mu.Lock()
+		probes = append(probes, clock.Now())
+		mu.Unlock()
+		// Probe latency used to be counted against the next interval.
+		clock.Advance(50 * time.Millisecond)
+	}))
+	defer server.Close()
+	c := New(allowAll)
+	c.now = clock.Now
+	c.sleep = func(_ context.Context, d time.Duration) bool {
+		if d > 0 {
+			clock.Advance(d)
+		}
+		return true
+	}
+	start := clock.Now()
+	// Dashboard polls one minute apart, arriving a little early or late.
+	for i, jitter := range []time.Duration{0, -300 * time.Millisecond, 200 * time.Millisecond, -900 * time.Millisecond, 0, -40 * time.Millisecond} {
+		clock.mu.Lock()
+		clock.now = start.Add(time.Duration(i)*time.Minute + jitter)
+		clock.mu.Unlock()
+		c.Check(context.Background(), []string{server.URL})
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(probes) != 6 {
+		t.Fatal("polls reused a result instead of refreshing", len(probes))
+	}
+	for i := 1; i < len(probes); i++ {
+		if gap := probes[i].Sub(probes[i-1]); gap < TTL {
+			t.Fatal("checked twice within TTL", i, gap)
+		}
+	}
+	// A request well within TTL still reuses the result.
+	clock.Advance(30 * time.Second)
+	c.Check(context.Background(), []string{server.URL})
+	if len(probes) != 6 {
+		t.Fatal("fresh result was not reused")
 	}
 }

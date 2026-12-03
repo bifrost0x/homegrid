@@ -62,7 +62,10 @@ func (s *Server) clientIP(r *http.Request) string {
 	if !s.trusted(peer) {
 		return peer
 	}
-	parts := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+	// Proxies such as HAProxy append their own header line instead of
+	// extending the client's, so all lines form one list. Only the entries
+	// after the last untrusted hop were added by trusted proxies.
+	parts := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
 	for i := len(parts) - 1; i >= 0; i-- {
 		v := strings.TrimSpace(parts[i])
 		if _, e := netip.ParseAddr(v); e != nil {
@@ -123,7 +126,6 @@ func (s *Server) protected(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 func (s *Server) preAuth(next http.HandlerFunc) http.HandlerFunc {
-	limited := s.passwordWork(next)
 	return func(w http.ResponseWriter, r *http.Request) {
 		expected := ""
 		if v, ok := s.lookup(r); ok {
@@ -139,6 +141,6 @@ func (s *Server) preAuth(next http.HandlerFunc) http.HandlerFunc {
 			fail(w, 403, "csrf", "Refresh the page and try again")
 			return
 		}
-		limited(w, r)
+		next(w, r)
 	}
 }

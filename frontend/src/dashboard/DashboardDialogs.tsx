@@ -1,7 +1,13 @@
 import { lazy, Suspense, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { api, type Application, type Category, type Settings } from "../lib";
-import { CategoryForm, ErrorMessage, Modal, saveApp } from "../components";
+import {
+  CategoryForm,
+  ErrorMessage,
+  Modal,
+  UpdateBoundary,
+  saveApp,
+} from "../components";
 import type { SettingsTab } from "../Settings";
 
 // The form carries the service catalog and recognition; load it on first use.
@@ -38,6 +44,10 @@ interface Props {
   apps: Application[];
   categories: Category[];
   settings: Settings;
+  /** False while the saved settings are loading or failed to load. */
+  settingsLoaded?: boolean;
+  settingsError?: unknown;
+  onRetrySettings?: () => void;
   busy: boolean;
   setBusy: (busy: boolean) => void;
   refresh: () => Promise<void>;
@@ -68,23 +78,25 @@ export function DashboardDialogs(props: Props) {
           description="Give it a name and a link."
           onClose={onClose}
         >
-          <Suspense fallback={loading}>
-            <ApplicationForm
-              app={dialog.app}
-              duplicate={dialog.duplicate}
-              initialCategory={dialog.categoryId}
-              categories={categories}
-              onClose={onClose}
-              onSave={async (data, newCategory) => {
-                if (newCategory) {
-                  const category = await findOrCreateCategory(newCategory);
-                  data = { ...data, category_id: category.id };
-                }
-                await saveApp(data, dialog.app);
-                await refresh();
-              }}
-            />
-          </Suspense>
+          <UpdateBoundary>
+            <Suspense fallback={loading}>
+              <ApplicationForm
+                app={dialog.app}
+                duplicate={dialog.duplicate}
+                initialCategory={dialog.categoryId}
+                categories={categories}
+                onClose={onClose}
+                onSave={async (data, newCategory) => {
+                  if (newCategory) {
+                    const category = await findOrCreateCategory(newCategory);
+                    data = { ...data, category_id: category.id };
+                  }
+                  await saveApp(data, dialog.app);
+                  await refresh();
+                }}
+              />
+            </Suspense>
+          </UpdateBoundary>
         </Modal>
       );
     case "category":
@@ -102,7 +114,7 @@ export function DashboardDialogs(props: Props) {
                 "/categories" +
                   (dialog.category ? "/" + dialog.category.id : ""),
                 dialog.category ? "PATCH" : "POST",
-                dialog.category ? { ...dialog.category, name } : { name },
+                { name },
               );
               await refresh();
             }}
@@ -120,20 +132,25 @@ export function DashboardDialogs(props: Props) {
           description="Appearance, layout, backups and your account."
           onClose={closeWhenIdle}
         >
-          <Suspense fallback={loading}>
-            <SettingsPanel
-              initialTab={dialog.tab}
-              previewApp={apps[0]}
-              onBusyChange={props.setBusy}
-              settings={settings}
-              onClose={closeWhenIdle}
-              onImported={refresh}
-              onSave={async (value) => {
-                await api("/settings", "PATCH", value);
-                await refresh();
-              }}
-            />
-          </Suspense>
+          <UpdateBoundary>
+            <Suspense fallback={loading}>
+              <SettingsPanel
+                initialTab={dialog.tab}
+                previewApp={apps[0]}
+                onBusyChange={props.setBusy}
+                settings={settings}
+                settingsLoaded={props.settingsLoaded}
+                settingsError={props.settingsError}
+                onRetrySettings={props.onRetrySettings}
+                onClose={closeWhenIdle}
+                onImported={refresh}
+                onSave={async (value) => {
+                  await api("/settings", "PATCH", value);
+                  await refresh();
+                }}
+              />
+            </Suspense>
+          </UpdateBoundary>
         </Modal>
       );
     }
@@ -186,6 +203,11 @@ function DeleteDialog({
           : `Applications in “${dialog.category.name}” will move to ${general}.`
       }
       onClose={onClose}
+      // The opener disappears with what it deleted; continue from its group.
+      restoreFocusTo={
+        "category-toggle-" +
+        (dialog.kind === "delete-app" ? dialog.app.category_id : 1)
+      }
     >
       <ErrorMessage error={error} />
       <div className="dialog-footer">

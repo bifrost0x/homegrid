@@ -3,6 +3,8 @@ package server
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"io/fs"
 	"net/http"
 	"path"
@@ -15,6 +17,25 @@ import (
 type staticAsset struct {
 	identity, compressed []byte
 	contentType          string
+	// The two encodings are different representations, so each has its own
+	// strong validator.
+	identityTag, compressedTag string
+}
+
+// contentTag returns a strong ETag for data.
+func contentTag(data []byte) string {
+	sum := sha256.Sum256(data)
+	return `"` + hex.EncodeToString(sum[:16]) + `"`
+}
+
+// cacheControl returns the caching policy for an embedded file. The build
+// names files under assets/ after their content, so a name never refers to
+// other bytes; other files keep their names across releases.
+func cacheControl(name string) string {
+	if strings.HasPrefix(name, "assets/") {
+		return "public, max-age=31536000, immutable"
+	}
+	return "public, max-age=3600"
 }
 
 func (s *Server) cacheStatic() error {
@@ -56,7 +77,8 @@ func (s *Server) cacheStatic() error {
 		if err = writer.Close(); err != nil {
 			return err
 		}
-		cached[name] = staticAsset{identity: original, compressed: compressed.Bytes(), contentType: contentType}
+		tag := contentTag(original)
+		cached[name] = staticAsset{identity: original, compressed: compressed.Bytes(), contentType: contentType, identityTag: tag, compressedTag: strings.TrimSuffix(tag, `"`) + `-gzip"`}
 		return nil
 	})
 	if err != nil {
@@ -72,13 +94,14 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request, name string
 		fail(w, http.StatusNotAcceptable, "encoding", "No acceptable static asset encoding")
 		return
 	}
-	body := asset.identity
+	body, tag := asset.identity, asset.identityTag
 	if compressed {
-		body = asset.compressed
+		body, tag = asset.compressed, asset.compressedTag
 		w.Header().Set("Content-Encoding", "gzip")
 	}
 	w.Header().Set("Content-Type", asset.contentType)
-	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("Cache-Control", cacheControl(name))
+	w.Header().Set("ETag", tag)
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(body))
 }

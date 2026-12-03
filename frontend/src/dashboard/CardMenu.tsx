@@ -123,7 +123,9 @@ export function CardMenu({
         close(true);
         break;
       case "Tab":
-        close(false);
+        // Back on the trigger, the browser continues from there to the next
+        // or previous control instead of the end of the page.
+        close(true);
         return;
       default:
         return;

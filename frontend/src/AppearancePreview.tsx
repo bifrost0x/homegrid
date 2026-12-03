@@ -99,9 +99,11 @@ export function AppearancePreview({
             <div
               className="layout-diagram"
               role="img"
-              aria-label={`${settings.group_columns} groups per row, ${settings.columns === "auto" ? "automatic" : settings.columns} application columns, ${settings.card_style}`}
+              aria-label={`${settings.group_columns === "auto" ? "Groups arranged automatically" : settings.group_columns + " groups per row"}, ${settings.columns === "auto" ? "automatic" : settings.columns} application columns, ${settings.card_style}`}
               style={{
-                gridTemplateColumns: `repeat(${settings.group_columns}, minmax(0, 1fr))`,
+                // Automatic places small groups side by side; two columns
+                // stand in for it in this schematic.
+                gridTemplateColumns: `repeat(${settings.group_columns === "auto" ? 2 : settings.group_columns}, minmax(0, 1fr))`,
               }}
             >
               {Array.from({ length: 3 }, (_, group) => (

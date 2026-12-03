@@ -75,3 +75,11 @@ it("closes without acting when the pointer goes elsewhere", async () => {
   expect(edit).not.toHaveBeenCalled();
   expect(remove).not.toHaveBeenCalled();
 });
+
+it("Tab leaves the menu from its trigger, not from the end of the page", async () => {
+  const { trigger } = setup();
+  await userEvent.click(trigger);
+  await userEvent.keyboard("{Tab}");
+  expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Elsewhere" })).toHaveFocus();
+});

@@ -16,6 +16,11 @@ const dashboardKeys = [
   "undo",
   "status",
 ] as const;
+// Actions wait for the data they changed. Undo records and the status sweep
+// refresh in the background: a slow or unreachable service must not hold up
+// the next click.
+const awaitedKeys = ["apps", "categories", "settings"] as const;
+const backgroundKeys = ["undo", "status"] as const;
 
 /** Loads everything the dashboard renders and exposes a combined refresh. */
 export function useDashboardData() {
@@ -53,19 +58,33 @@ export function useDashboardData() {
     (a, b) => a.sort_order - b.sort_order,
   );
   const refresh = async () => {
+    for (const key of backgroundKeys)
+      void client.invalidateQueries({ queryKey: [key] });
     await Promise.all(
-      dashboardKeys.map((key) => client.invalidateQueries({ queryKey: [key] })),
+      awaitedKeys.map((key) => client.invalidateQueries({ queryKey: [key] })),
     );
   };
+  const undoRecords = Array.isArray(undoQ.data) ? undoQ.data : [];
   return {
     apps,
     categories,
     settings: settingsQ.data ?? defaults,
+    /** Whether `settings` holds the saved settings rather than defaults. */
+    settingsLoaded: settingsQ.data !== undefined,
+    settingsError: settingsQ.error,
+    retrySettings: () => void settingsQ.refetch(),
     statuses:
       settingsQ.data?.status_checks && statusQ.data?.enabled
         ? statusQ.data.statuses
         : undefined,
-    latestUndo: Array.isArray(undoQ.data) ? undoQ.data[0] : undefined,
+    undoRecords,
+    latestUndo: undoRecords[0],
+    /** When the undo list last settled, successfully or not. */
+    undoSettledAt: undoQ.isFetching
+      ? 0
+      : Math.max(undoQ.dataUpdatedAt, undoQ.errorUpdatedAt),
+    /** Changes whenever new application or category data arrives. */
+    dataVersion: appsQ.dataUpdatedAt + ":" + catsQ.dataUpdatedAt,
     loading: appsQ.isPending || catsQ.isPending || settingsQ.isPending,
     error: appsQ.error ?? catsQ.error ?? settingsQ.error,
     refresh,

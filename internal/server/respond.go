@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/bifrost0x/homegrid/internal/store"
 	"io"
 	"net/http"
@@ -31,7 +33,7 @@ func (s *Server) result(w http.ResponseWriter, status int, v any, e error) {
 		return
 	}
 	if errors.Is(e, store.ErrConflict) {
-		fail(w, 409, "conflict", e.Error())
+		fail(w, 409, "conflict", strings.TrimPrefix(e.Error(), store.ErrConflict.Error()+": "))
 		return
 	}
 	if errors.Is(e, store.ErrNotFound) || errors.Is(e, sql.ErrNoRows) {
@@ -64,6 +66,19 @@ func decode(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
 		return false
 	}
 	return true
+}
+
+// overlay returns a change that decodes a PATCH body over the stored resource,
+// so fields the body omits keep their stored values.
+func overlay[T any](body json.RawMessage) func(*T) error {
+	return func(v *T) error {
+		d := json.NewDecoder(bytes.NewReader(body))
+		d.DisallowUnknownFields()
+		if e := d.Decode(v); e != nil {
+			return fmt.Errorf("%w: Invalid JSON request: %v", store.ErrInvalid, e)
+		}
+		return nil
+	}
 }
 func id(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	v, e := strconv.ParseInt(r.PathValue("id"), 10, 64)

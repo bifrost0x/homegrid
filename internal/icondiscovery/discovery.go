@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,6 +31,7 @@ import (
 
 	"golang.org/x/image/draw"
 	"golang.org/x/net/html"
+	"golang.org/x/net/idna"
 
 	_ "image/gif"
 	_ "image/jpeg"
@@ -81,7 +83,70 @@ func DefaultPolicy(addr netip.Addr) bool {
 
 // Fetcher discovers icons over HTTP(S).
 type Fetcher struct {
-	client *http.Client
+	transport http.RoundTripper
+}
+
+// errOtherService refuses a request outside the service the administrator
+// entered.
+var errOtherService = errors.New("address belongs to another service")
+
+// sameService reports whether target belongs to the service at entered: the
+// same hostname and port, or the same hostname over HTTPS when the entered URL
+// uses HTTP, which covers an upgrade to HTTPS on another port. Pages, manifests
+// and redirects can name any address; without this check a page could make
+// HomeGrid send requests to other devices on its network, and a sign-in portal
+// on another host would supply its own icon and title.
+func sameService(entered, target *url.URL) bool {
+	if hostKey(entered) != hostKey(target) {
+		return false
+	}
+	if target.Scheme == entered.Scheme {
+		return effectivePort(target) == effectivePort(entered)
+	}
+	return entered.Scheme == "http" && target.Scheme == "https"
+}
+
+func hostKey(u *url.URL) string {
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if addr, e := netip.ParseAddr(host); e == nil {
+		return addr.String()
+	}
+	if ascii, e := idna.ToASCII(host); e == nil {
+		return ascii
+	}
+	return host
+}
+
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if u.Scheme == "https" {
+		return "443"
+	}
+	return "80"
+}
+
+// lookup is one discovery run; every request and redirect it makes stays
+// within the entered service.
+type lookup struct {
+	entered *url.URL
+	client  *http.Client
+}
+
+func (f *Fetcher) newLookup(entered *url.URL) *lookup {
+	return &lookup{entered: entered, client: &http.Client{
+		Transport: f.transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxRedirects {
+				return errors.New("too many redirects")
+			}
+			if !sameService(entered, req.URL) {
+				return errOtherService
+			}
+			return nil
+		},
+	}}
 }
 
 // New returns a Fetcher whose every connection is checked against policy at
@@ -113,19 +178,7 @@ func New(policy AddressPolicy) *Fetcher {
 		// simply yields no icon; the browser-side favicon option still works.
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 	}
-	client := &http.Client{
-		Transport: transport,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= maxRedirects {
-				return errors.New("too many redirects")
-			}
-			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
-				return errors.New("redirect to unsupported scheme")
-			}
-			return nil
-		},
-	}
-	return &Fetcher{client: client}
+	return &Fetcher{transport: transport}
 }
 
 // Result is what a service advertises about itself.
@@ -146,9 +199,10 @@ func (f *Fetcher) Discover(ctx context.Context, rawURL string) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, totalTimeout)
 	defer cancel()
 
+	l := f.newLookup(page)
 	var candidates []candidate
 	var title string
-	body, final, contentType, e := f.get(ctx, page.String(), pageLimit, "text/html,application/xhtml+xml")
+	body, final, contentType, e := l.get(ctx, page.String(), pageLimit, "text/html,application/xhtml+xml")
 	if e != nil {
 		if errors.Is(e, ErrUnreachable) {
 			return Result{}, e
@@ -159,7 +213,7 @@ func (f *Fetcher) Discover(ctx context.Context, rawURL string) (Result, error) {
 		var manifest *url.URL
 		candidates, manifest, title = parsePage(body, final)
 		if manifest != nil {
-			if data, base, _, e := f.get(ctx, manifest.String(), manifestLimit, "application/manifest+json,application/json"); e == nil {
+			if data, base, _, e := l.get(ctx, manifest.String(), manifestLimit, "application/manifest+json,application/json"); e == nil {
 				candidates = append(candidates, parseManifest(data, base)...)
 			}
 		}
@@ -169,7 +223,9 @@ func (f *Fetcher) Discover(ctx context.Context, rawURL string) (Result, error) {
 		candidate{url: origin.ResolveReference(&url.URL{Path: "/apple-touch-icon.png"}), size: 180, rank: 1},
 		candidate{url: origin.ResolveReference(&url.URL{Path: "/favicon.ico"}), size: 32, rank: 0},
 	)
-	candidates = dedupe(candidates)
+	// Drop candidates on other services before the limit applies, so links to
+	// other hosts cannot crowd out the well-known paths.
+	candidates = slices.DeleteFunc(dedupe(candidates), func(c candidate) bool { return !sameService(page, c.url) })
 	sort.SliceStable(candidates, func(i, j int) bool {
 		if candidates[i].rank != candidates[j].rank {
 			return candidates[i].rank > candidates[j].rank
@@ -182,7 +238,7 @@ func (f *Fetcher) Discover(ctx context.Context, rawURL string) (Result, error) {
 		if i == maxCandidates || ctx.Err() != nil {
 			break
 		}
-		data, _, _, e := f.get(ctx, c.url.String(), iconLimit, "image/*")
+		data, _, _, e := l.get(ctx, c.url.String(), iconLimit, "image/*")
 		if e != nil {
 			continue
 		}
@@ -203,14 +259,17 @@ func (f *Fetcher) Discover(ctx context.Context, rawURL string) (Result, error) {
 	return Result{Icon: scale(best), Title: title}, nil
 }
 
-func (f *Fetcher) get(ctx context.Context, target string, limit int64, accept string) ([]byte, *url.URL, string, error) {
+func (l *lookup) get(ctx context.Context, target string, limit int64, accept string) ([]byte, *url.URL, string, error) {
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if e != nil {
 		return nil, nil, "", e
 	}
+	if !sameService(l.entered, req.URL) {
+		return nil, nil, "", errOtherService
+	}
 	req.Header.Set("Accept", accept)
 	req.Header.Set("User-Agent", "HomeGrid icon discovery")
-	res, e := f.client.Do(req)
+	res, e := l.client.Do(req)
 	if e != nil {
 		if errors.Is(e, ErrUnreachable) || isNetworkError(e) {
 			return nil, nil, "", fmt.Errorf("%w: %v", ErrUnreachable, e)

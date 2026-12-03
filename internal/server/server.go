@@ -36,11 +36,17 @@ type Server struct {
 	mux           *http.ServeMux
 	limiter       *rateLimiter
 	passwordSlots chan struct{}
-	imageSlots    chan struct{}
-	assets        fs.FS
-	static        map[string]staticAsset
-	icons         *icondiscovery.Fetcher
-	status        *status.Checker
+	// imageSlots bounds icon lookups. Uploads have their own single slot: a
+	// 16-megapixel image needs far more memory than an icon, and a lookup
+	// started when a URL field loses focus must not turn uploads away.
+	imageSlots  chan struct{}
+	uploadSlots chan struct{}
+	assets      fs.FS
+	static      map[string]staticAsset
+	// etags caches the validator of each embedded file served by frontend.
+	etags  sync.Map
+	icons  *icondiscovery.Fetcher
+	status *status.Checker
 	// uploadsMu serializes writing stored images with upload cleanup, so a
 	// cleanup never removes a file that was just written again.
 	uploadsMu sync.Mutex
@@ -64,7 +70,7 @@ func New(cfg Config) (*Server, error) {
 	if assets == nil {
 		assets = web.Assets()
 	}
-	s := &Server{cfg: cfg, mux: http.NewServeMux(), limiter: &rateLimiter{entries: map[string]attempts{}}, passwordSlots: make(chan struct{}, 2), imageSlots: make(chan struct{}, 2), assets: assets}
+	s := &Server{cfg: cfg, mux: http.NewServeMux(), limiter: &rateLimiter{entries: map[string]attempts{}}, passwordSlots: make(chan struct{}, 2), imageSlots: make(chan struct{}, 2), uploadSlots: make(chan struct{}, 1), assets: assets}
 	if err := s.cacheStatic(); err != nil {
 		return nil, err
 	}
@@ -101,7 +107,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/auth/setup", s.preAuth(s.setup))
 	s.mux.HandleFunc("POST /api/auth/login", s.preAuth(s.login))
 	s.mux.HandleFunc("POST /api/auth/logout", s.protected(s.logout))
-	s.mux.HandleFunc("POST /api/auth/password", s.protected(s.passwordWork(s.changePassword)))
+	s.mux.HandleFunc("POST /api/auth/password", s.protected(s.changePassword))
 	s.mux.HandleFunc("GET /api/apps", s.protected(s.listApps))
 	s.mux.HandleFunc("POST /api/apps", s.protected(s.saveApp))
 	s.mux.HandleFunc("PATCH /api/apps/{id}", s.protected(s.saveApp))

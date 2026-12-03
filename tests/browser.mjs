@@ -127,6 +127,9 @@ try {
           .getByLabel("Password", { exact: true })
           .fill("HomeGrid-browser-test-2026!");
         await page
+          .getByLabel("Confirm password", { exact: true })
+          .fill("HomeGrid-browser-test-2026!");
+        await page
           .getByRole("button", { name: "Create your HomeGrid" })
           .click();
         await expect(
@@ -334,7 +337,7 @@ try {
       await page.keyboard.press("ArrowDown");
       await expect(
         page.locator('[role="status"][id^="DndLiveRegion"]'),
-      ).toContainText("was moved over droppable area category-1");
+      ).toContainText("is over category General");
       await page.keyboard.press("Space");
       await expect
         .poll(async () => (await api("/categories")).map((c) => c.name))
