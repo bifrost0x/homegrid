@@ -485,7 +485,9 @@ try {
   await dialog.getByLabel("Application name", { exact: true }).blur();
   await page.waitForTimeout(300);
   await save(await dialog.screenshot(), "add-application");
+  // A filled form asks before discarding it.
   await page.keyboard.press("Escape");
+  await dialog.getByRole("button", { name: "Discard changes" }).click();
   await expect(dialog).toBeHidden();
 
   // Quick search continues on the web.
@@ -658,6 +660,7 @@ async function recordTour(storageState, ready, exampleStatus) {
   await expect(dialog.getByRole("status")).toContainText("Recognized Gitea");
   await pause(1800);
   await tab.keyboard.press("Escape");
+  await clickOn(dialog.getByRole("button", { name: "Discard changes" }));
   await expect(dialog).toBeHidden();
   await pause(400);
 
