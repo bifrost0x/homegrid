@@ -32,7 +32,7 @@ All you need is a machine with Docker. Download the Compose file of the
 current release and start HomeGrid:
 
 ```sh
-curl -fsSLo docker-compose.yml https://github.com/bifrost0x/homegrid/releases/download/v0.1.0/docker-compose-0.1.0.yml
+curl -fsSLo docker-compose.yml https://github.com/bifrost0x/homegrid/releases/download/v0.2.0/docker-compose-0.2.0.yml
 docker compose up -d --wait
 ```
 
@@ -174,7 +174,7 @@ Screenshots show an example configuration with fictional services.
 
 HomeGrid has one local administrator. Use an HTTPS reverse proxy when you access
 it over an untrusted network and enable secure cookies. Multi-user accounts,
-external identity providers and plugins are not part of 0.1.0. See the
+external identity providers and plugins are not part of 0.2.0. See the
 [security guidance](SECURITY.md) for details.
 
 ## Configuration
@@ -188,7 +188,7 @@ dotenv files.
 | -------------------------- | ----------------------------------- | --------------------------------------------------------------------------------------- |
 | `HOMEGRID_BIND_ADDRESS`    | `0.0.0.0`                           | Compose host binding; use `127.0.0.1` for access only from the Docker host              |
 | `HOMEGRID_PORT`            | `8095`                              | Compose host port                                                                       |
-| `HOMEGRID_IMAGE`           | `ghcr.io/bifrost0x/homegrid:latest` | Container image; pin a release such as `ghcr.io/bifrost0x/homegrid:0.1.0` or a digest   |
+| `HOMEGRID_IMAGE`           | `ghcr.io/bifrost0x/homegrid:latest` | Container image; pin a release such as `ghcr.io/bifrost0x/homegrid:0.2.0` or a digest   |
 | `TZ`                       | `UTC`                               | Container timezone                                                                      |
 | `HOMEGRID_LISTEN`          | `127.0.0.1:8080`                    | Native HTTP listen address; Compose explicitly uses `0.0.0.0:8080` inside the container |
 | `HOMEGRID_DATA_DIR`        | `./data`                            | Native data directory; `/data` inside Compose                                           |
@@ -248,7 +248,7 @@ npm test
 npm run build
 ```
 
-Read the [changelog](CHANGELOG.md) and [0.1.0 release notes](docs/release-notes-0.1.0.md).
+Read the [changelog](CHANGELOG.md) and [0.2.0 release notes](docs/release-notes-0.2.0.md).
 Versioned images and GitHub releases are created from tags; see
 [releasing](docs/releasing.md). Screenshots are captured with
 `scripts/site-screenshots.mjs`.
