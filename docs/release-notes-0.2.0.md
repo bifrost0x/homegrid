@@ -40,18 +40,27 @@ security fixes for sign-in behind reverse proxies.
 
 ## Upgrade
 
-Pull the new image and restart:
+Back up the data volume first. The database is migrated on start; going back
+to 0.1.0 afterwards is not supported, and backups that use the **Automatic**
+group layout cannot be imported into 0.1.0.
+
+The Compose file of the 0.1.0 release, and any installation with
+`HOMEGRID_IMAGE` set, stays on its pinned image. Set the new version in `.env`
+next to `docker-compose.yml` before pulling:
+
+```sh
+HOMEGRID_IMAGE=ghcr.io/bifrost0x/homegrid:0.2.0
+```
+
+Then pull the image and restart:
 
 ```sh
 docker compose pull
 docker compose up -d --wait
 ```
 
-The database is migrated on start. Back up the data volume before upgrading;
-going back to 0.1.0 afterwards is not supported, and backups that use the
-**Automatic** group layout cannot be imported into 0.1.0. To stay on this
-release, set `HOMEGRID_IMAGE=ghcr.io/bifrost0x/homegrid:0.2.0` in `.env`.
-New installations can download the
+Installations that follow `latest` without a pin only need the last two
+commands. New installations can download the
 [Compose file](https://github.com/bifrost0x/homegrid/releases/download/v0.2.0/docker-compose-0.2.0.yml)
 of this release.
 
