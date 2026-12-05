@@ -38,7 +38,7 @@
       <p>Download the Compose file of the current release into a directory on your Docker host. It is pinned to that release's image. To follow <code>latest</code> instead, use <a href="https://github.com/bifrost0x/homegrid/blob/main/docker-compose.yml"><code>docker-compose.yml</code></a> from the repository. Then run from that directory:</p>
       <div class="code-card">
         <div class="code-card-header"><span>Shell</span><button class="copy-button" type="button" data-copy="Install commands"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg><span data-copy-label>Copy</span></button></div>
-        <pre tabindex="0" aria-label="Install commands"><code>curl -fsSLo docker-compose.yml https://github.com/bifrost0x/homegrid/releases/download/v0.1.0/docker-compose-0.1.0.yml
+        <pre tabindex="0" aria-label="Install commands"><code>curl -fsSLo docker-compose.yml https://github.com/bifrost0x/homegrid/releases/download/v0.2.0/docker-compose-0.2.0.yml
 docker compose up -d --wait
 docker compose ps</code></pre>
       </div>
@@ -97,7 +97,7 @@ HOMEGRID_SECURE_COOKIE=true</code></pre>
       <p><code>latest</code> is a moving tag that follows the main branch. For repeatable deployments, pin a release tag or an image digest in <code>.env</code>:</p>
       <div class="code-card">
         <div class="code-card-header"><span>.env</span><button class="copy-button" type="button" data-copy="Pinned image"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg><span data-copy-label>Copy</span></button></div>
-        <pre tabindex="0" aria-label="Pinned image setting"><code>HOMEGRID_IMAGE=ghcr.io/bifrost0x/homegrid:0.1.0
+        <pre tabindex="0" aria-label="Pinned image setting"><code>HOMEGRID_IMAGE=ghcr.io/bifrost0x/homegrid:0.2.0
 # or: HOMEGRID_IMAGE=ghcr.io/bifrost0x/homegrid@sha256:&lt;digest&gt;</code></pre>
       </div>
       <p>Available versions and their digests are listed on the <a href="https://github.com/bifrost0x/homegrid/releases">releases page</a>. To update:</p>

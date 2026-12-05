@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-05
 
 - Importing a configuration with Merge no longer changes appearance, web
   search or status check settings; only Replace restores them.
@@ -40,14 +40,13 @@
   moved applications land at the end of their new category, LAN hostnames with
   underscores are accepted, import errors name the entry, and status results
   refresh with every poll.
-- Backups that use the new **Automatic** group layout cannot be imported into
-  0.1.0.
-
 - The import preview says "1 entry" instead of "1 entries" when one entry is
   skipped.
-- README and website show the 0.1.0 features with new screenshots: a gallery of
-  designs and layouts, quick search with web search, the Homepage import and
-  status dots.
+- README and website show the current interface with new screenshots: a
+  gallery of designs and layouts, quick search with web search, the Homepage
+  import, the phone layout and status dots.
+- Backups that use the new **Automatic** group layout cannot be imported into
+  0.1.0.
 
 ## 0.1.0 - 2026-11-14
 
